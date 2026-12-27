@@ -92,6 +92,13 @@ fn new_failsafe(cooldown_ns: u64) -> Failsafe<impl CircuitBreaker + Sync> {
     Failsafe(FailsafeConfig::new().failure_policy(policy).build())
 }
 
+/// failsafe's own rate policy: open when under half of at least 20 calls in 10 seconds succeed.
+fn new_failsafe_rate() -> Failsafe<impl CircuitBreaker + Sync> {
+    let wait = backoff::constant(Duration::from_nanos(HOUR_NS));
+    let policy = failure_policy::success_rate_over_time_window(0.5, 20, Duration::from_secs(10), wait);
+    Failsafe(FailsafeConfig::new().failure_policy(policy).build())
+}
+
 #[inline]
 fn call<G: Guard>(g: &G, i: u64, flaky: bool) -> u64 {
     match g.guard(|| if flaky && i % 10 == 9 { Err(Down) } else { Ok(i) }) {
@@ -210,6 +217,8 @@ fn main() {
     bench("failsafe", "open", &new_failsafe(HOUR_NS), false, true);
     bench_shared("failsafe", "closed", &new_failsafe(HOUR_NS), false);
     bench_shared("failsafe", "flaky", &new_failsafe(HOUR_NS), true);
+    bench("failsafe", "rate", &new_failsafe_rate(), true, false);
+    bench_shared("failsafe", "rate", &new_failsafe_rate(), true);
 
     for _ in 0..OUTAGE_RUNS {
         outage("rust-port", &new_port(OUTAGE_COOLDOWN_NS));

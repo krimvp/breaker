@@ -1,4 +1,4 @@
-/// Benchmark program for `breaker`. It times the same five workloads as `bench/go` and
+/// Benchmark program for `breaker`. It times the same workloads as `bench/go` and
 /// `bench/rust`, and prints one tab-separated line per workload:
 /// `impl  workload  threads  ns_per_call` (median of `SAMPLES` runs).
 ///
@@ -22,6 +22,7 @@ priv const THREADS: u64 = 8
 priv const CALLS_PER_THREAD: u64 = 1_000_000
 priv const THRESHOLD: u64 = 5
 priv const COOLDOWN_NS: u64 = 3_600_000_000_000
+priv const WINDOW_NS: u64 = 10_000_000_000
 priv const OUTAGE_RUNS: u64 = 5
 priv const OUTAGE_NS: u64 = 2_000_000_000
 priv const OUTAGE_COOLDOWN_NS: u64 = 1_000_000
@@ -105,6 +106,41 @@ priv fn new_breaker(cooldown_ns: u64) -> breaker.Breaker {
         .Ok(cb) => cb,
         .Err(_) => new_breaker(cooldown_ns),
     }
+}
+
+/// A breaker in rate mode: it opens when half of at least 20 calls in 10 seconds failed.
+priv fn new_rate_breaker() -> breaker.Breaker {
+    let made = try breaker.Breaker.new(cooldown_ns: COOLDOWN_NS, window_ns: WINDOW_NS, failure_rate: 50, min_calls: 20)
+    match move made {
+        .Ok(cb) => cb,
+        .Err(_) => new_rate_breaker(),
+    }
+}
+
+/// Rate mode with one call in ten failing, which never reaches the rate that opens it.
+priv fn bench_rate() needs { std.sys.Clock, std.sys.Stdio } fails { std.sys.IoError } {
+    let cb = new_rate_breaker()
+    let _ = run_breaker(cb, CALLS / 10, true)
+    let samples: Vec<u64> = []
+    for _ in 0..SAMPLES {
+        let start = std.perf.now_ns()
+        let _ = run_breaker(cb, CALLS, true).black_box()
+        samples.push(std.perf.now_ns() - start)
+    }
+    report("breaker", "rate", 1, mut samples, CALLS)?
+}
+
+priv fn bench_rate_shared() needs { std.sys.Clock, std.sys.Stdio, std.tasks.Tasks } fails { std.sys.IoError } {
+    let cb = new_rate_breaker()
+    let samples: Vec<u64> = []
+    for _ in 0..SAMPLES {
+        let start = std.perf.now_ns()
+        std.tasks.for_n_unordered(THREADS, THREADS) { _t =>
+            let _ = run_breaker(cb, CALLS_PER_THREAD, true).black_box()
+        }
+        samples.push(std.perf.now_ns() - start)
+    }
+    report("breaker", "rate", THREADS, mut samples, CALLS_PER_THREAD * THREADS)?
 }
 
 priv fn bench_breaker(workload: str, flaky: bool, open: bool) needs { std.sys.Clock, std.sys.Stdio } fails { std.sys.IoError } {
@@ -247,6 +283,8 @@ pub fn main() fails { std.sys.IoError } {
         bench_breaker("open", false, true)?
         bench_breaker_shared("closed", false)?
         bench_breaker_shared("flaky", true)?
+        bench_rate()?
+        bench_rate_shared()?
         bench_locked("closed", false, false)?
         bench_locked("flaky", true, false)?
         bench_locked("open", false, true)?

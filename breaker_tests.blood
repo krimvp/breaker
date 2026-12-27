@@ -25,7 +25,7 @@ priv fn admit_at(b: Breaker, now_ns: u64) -> Permit needs { std.test.Asserts } {
     try { b.acquire_at(now_ns)? } catch {
         Rejected { .. } => {
             std.test.fail_msg("breaker rejected a call the test expected it to admit")
-            Permit { epoch: std.u64.MAX, probe: false }
+            Permit { epoch: std.u64.MAX, probe: false, started_ns: now_ns }
         },
     }
 }
@@ -56,6 +56,8 @@ test "Breaker.new accepts the defaults and names the field that is out of range"
         ConfigError.FailureThreshold => 1,
         ConfigError.Probes => 2,
         ConfigError.SuccessThreshold => 3,
+        ConfigError.FailureRate => 4,
+        ConfigError.MinCalls => 5,
     }
     assert bad == 1
     assert (try Breaker.new(failure_threshold: MAX_FAILURE_THRESHOLD + 1)).err() == .Some(ConfigError.FailureThreshold)
@@ -73,7 +75,7 @@ test "closed breaker counts failures in a row and a success clears the run" {
 
     let ok = b.acquire_at(11)?
     assert !ok.is_probe()
-    b.record_success(move ok)
+    b.record_success_at(move ok, 12)
     assert b.failures() == 0
 
     fail_calls(b, 2, 12)
@@ -113,7 +115,7 @@ test "first call after the cooldown probes, and its success closes the breaker" 
     assert b.retry_after_at(100) == 0
     assert rejection_at(b, 100) == .Some(Rejected { state: State.HalfOpen, retry_after_ns: 0 })
 
-    b.record_success(move probe)
+    b.record_success_at(move probe, 101)
     assert b.state() == State.Closed
     assert b.failures() == 0
     assert rejection_at(b, 100) == .None
@@ -130,7 +132,7 @@ test "failed probe reopens the breaker and restarts the cooldown" {
 
     let again = b.acquire_at(240)?
     assert again.is_probe()
-    b.record_success(move again)
+    b.record_success_at(move again, 241)
     assert b.state() == State.Closed
 }
 
@@ -142,14 +144,14 @@ test "half-open breaker runs at most `probes` at once and closes after `success_
     let p2 = admit_at(b, 10)
     assert rejection_at(b, 10) == .Some(Rejected { state: State.HalfOpen, retry_after_ns: 0 })
 
-    b.record_success(move p1)
+    b.record_success_at(move p1, 11)
     assert b.state() == State.HalfOpen
     let p3 = admit_at(b, 11)
     assert rejection_at(b, 11) == .Some(Rejected { state: State.HalfOpen, retry_after_ns: 0 })
 
-    b.record_success(move p2)
+    b.record_success_at(move p2, 12)
     assert b.state() == State.HalfOpen
-    b.record_success(move p3)
+    b.record_success_at(move p3, 12)
     assert b.state() == State.Closed
 }
 
@@ -163,10 +165,10 @@ test "cancelled probe frees its slot without counting" {
     assert b.state() == State.HalfOpen
 
     let p2 = b.acquire_at(10)?
-    b.record_success(move p2)
+    b.record_success_at(move p2, 11)
     assert b.state() == State.HalfOpen
     let p3 = b.acquire_at(10)?
-    b.record_success(move p3)
+    b.record_success_at(move p3, 11)
     assert b.state() == State.Closed
 }
 
@@ -181,7 +183,7 @@ test "permit from an earlier epoch changes nothing when it reports" {
     assert b.state() == State.Open
 
     // While open, a late result neither closes it nor restarts the cooldown.
-    b.record_success(move slow_ok)
+    b.record_success_at(move slow_ok, 1)
     assert b.state() == State.Open
     assert b.retry_after_at(5) == 5
 
@@ -197,13 +199,13 @@ test "permit from an earlier epoch changes nothing when it reports" {
     b.record_failure_at(move second, 20)
     assert b.state() == State.Open
     let fresh = admit_at(b, 30)
-    b.record_success(move probe)
+    b.record_success_at(move probe, 31)
     assert b.state() == State.HalfOpen
     let other = admit_at(b, 30)
     assert rejection_at(b, 30) == .Some(Rejected { state: State.HalfOpen, retry_after_ns: 0 })
-    b.record_success(move fresh)
+    b.record_success_at(move fresh, 31)
     assert b.state() == State.HalfOpen
-    b.record_success(move other)
+    b.record_success_at(move other, 31)
     assert b.state() == State.Closed
 }
 
@@ -237,7 +239,7 @@ test "trip_at opens by hand and reset closes by hand" {
     b.trip_at(310)
     assert b.state() == State.Open
     assert b.retry_after_at(310) == 100
-    b.record_success(move probe)
+    b.record_success_at(move probe, 311)
     assert b.state() == State.Open
     let p2 = b.acquire_at(410)?
     b.reset()
@@ -379,8 +381,8 @@ priv fn cycle_zero_alloc(rounds: u64) -> u64 needs { std.test.Asserts } fails { 
             let p1 = b.acquire_at(i + 10)?
             errdefer b.cancel(move p1)
             let p2 = b.acquire_at(i + 10)?
-            b.record_success(move p1)
-            b.record_success(move p2)
+            b.record_success_at(move p1, i + 11)
+            b.record_success_at(move p2, i + 11)
         }
         if b.state() == State.Closed {
             closes += 1
@@ -434,7 +436,7 @@ priv fn hammer(
             if (i + id) % 3 == 0 {
                 b.record_failure_at(move p, now)
             } else {
-                b.record_success(move p)
+                b.record_success_at(move p, now)
             }
             1u64
         } catch {
@@ -470,8 +472,8 @@ test "concurrent callers on one borrowed breaker never run two probes at once" {
     b.reset()
     fail_calls(b, 2, rounds * 4)
     let probe = b.acquire_at(rounds * 4 + 5)?
-    b.record_success(move probe)
+    b.record_success_at(move probe, rounds * 4 + 6)
     let last = b.acquire_at(rounds * 4 + 5)?
-    b.record_success(move last)
+    b.record_success_at(move last, rounds * 4 + 6)
     assert b.state() == State.Closed
 }

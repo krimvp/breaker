@@ -5,6 +5,7 @@ A lock-free circuit breaker for [Blood](https://blood-lang.org). It stops callin
 - **Lock-free.** A call on a closed breaker is one atomic load in and one out.
 - **No allocations**, no FFI and no capabilities. The clock is always the caller's.
 - **Linear permits.** Code that admits a call and forgets to report it doesn't compile.
+- **Opens on what you choose:** failures in a row, a failure rate over a sliding window, slow calls, or probes that hang.
 
 [Landing page](https://krimvp.github.io/breaker/) · [Benchmarks](bench/README.md)
 
@@ -13,7 +14,7 @@ Written against Blood `0.0.25`, which is pre-alpha.
 ## Install
 
 ```sh
-blood pkg add github:krimvp/breaker@v0.1.0
+blood pkg add github:krimvp/breaker@v0.2.0
 ```
 
 ## Use
@@ -56,13 +57,34 @@ b.record_failure_at(move permit, 5_200)
 assert b.retry_after_at(5_700) == 500
 ```
 
-Also: `cancel`, `trip`, `reset`, `state`, `failures` and `retry_after`. The same calls run as tests in [readme_tests.blood](readme_tests.blood).
+Also: `cancel`, `trip`, `reset`, `state`, `failures`, `window` and `retry_after`. The same calls run as tests in [readme_tests.blood](readme_tests.blood).
+
+## What opens it
+
+By default, `failure_threshold` failures in a row. Set `window_ns` to judge a failure rate instead: here, half of at least 20 calls in the last 10 seconds.
+
+```blood
+let b = breaker.Breaker.new(window_ns: 10_000_000_000, failure_rate: 50, min_calls: 20)?
+```
+
+Count a call that succeeds too slowly as a failure, and count probes that hang as failed:
+
+```blood
+let b = breaker.Breaker.new(slow_call_ns: 2_000_000_000, probe_timeout_ns: 5_000_000_000)?
+```
+
+React to a change of state. Of all the callers that ask, exactly one is handed each change:
+
+```blood
+let reply = try b.call() { fetch(url) }
+b.on_change() { change => note(change.from, change.to) }
+```
 
 ## States
 
 | State | Calls | Leaves when |
 |---|---|---|
-| Closed | All admitted | `failure_threshold` failures in a row open it |
+| Closed | All admitted | `failure_threshold` failures in a row open it, or a `failure_rate` over `window_ns` |
 | Open | All rejected | `cooldown_ns` has passed, and the next call turns it half-open |
 | Half-open | At most `probes` at once | `success_threshold` successes close it, one failure reopens it |
 
@@ -76,26 +98,33 @@ A permit from before a state change is ignored when it reports, so a slow call c
 | `cooldown_ns` | 30 s | Time it stays open before the first probe |
 | `probes` | `1` | Probes that may run at once while half-open |
 | `success_threshold` | `1` | Probe successes that close it |
+| `window_ns` | off | Sliding window for the failure rate. When set, `failure_threshold` isn't used |
+| `failure_rate` | `50` | Percentage of the window's calls that must fail to open the breaker |
+| `min_calls` | `20` | Calls the window must hold before its rate is judged |
+| `slow_call_ns` | off | A success that takes this long counts as a failure |
+| `probe_timeout_ns` | off | Probes that hold every slot this long count as failed |
 
 ## Benchmarks
 
 <!-- bench:readme:begin -->
 | Time per guarded call | breaker | failsafe (Rust) | gobreaker (Go) |
 |---|---:|---:|---:|
-| Closed, 1 thread | 1.78 ns | 20.7 ns | 158 ns |
-| Open, rejecting, 1 thread | 13.7 ns | 35.6 ns | 86.4 ns |
-| Closed, 8 threads | 0.24 ns | 52.8 ns | 434 ns |
+| Closed, 1 thread | 1.90 ns | 20.8 ns | 158 ns |
+| Open, rejecting, 1 thread | 14.9 ns | 36.0 ns | 87.1 ns |
+| Closed, 8 threads | 0.25 ns | 48.1 ns | 438 ns |
+| Rate mode, 1 thread | 24.0 ns | 125 ns | 161 ns |
+| Rate mode, 8 threads | 82.0 ns | 248 ns | 445 ns |
 
-Apple M1 Pro, medians of 15 runs. The same design ported to Rust takes 1.67 ns on the closed path, so the gap is the design and not the language.
+Apple M1 Pro, medians of 15 runs. The same design ported to Rust takes 1.68 ns on the closed path, so the gap is the design and not the language.
 
-With 8 threads sharing one breaker through 20 short outages, breaker serves 14.0 M calls a second, failsafe 1.8 M and gobreaker 0.9 M.
+With 8 threads sharing one breaker through 20 short outages, breaker serves 13.3 M calls a second, failsafe 1.9 M and gobreaker 1.0 M.
 <!-- bench:readme:end -->
 
 Method, all workloads and caveats are in [bench/README.md](bench/README.md).
 
 ## Not here yet
 
-Opening on a failure rate over a window, a limit on time spent half-open, slow calls counting as failures, and hooks for state changes.
+A window counted in calls instead of time, a separate rate for slow calls, and callbacks stored in the breaker. State changes are handed out by `take_change` and `on_change` instead.
 
 ## Develop
 

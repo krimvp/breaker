@@ -1,0 +1,562 @@
+/// Tests for what a `Config` can switch on: the failure-rate window, slow calls, the probe
+/// timeout, and the change reports of `Breaker.take_change`.
+namespace breaker
+
+/// Admits a call at `admitted_ns` and reports it as a success at `reported_ns`.
+priv fn pass_call(b: Breaker, admitted_ns: u64, reported_ns: u64) needs { std.test.Asserts } {
+    let p = admit_at(b, admitted_ns)
+    b.record_success_at(move p, reported_ns)
+}
+
+/// Admits `count` calls at `now_ns` and reports each as a success.
+priv fn pass_calls(b: Breaker, count: u64, now_ns: u64) needs { std.test.Asserts } {
+    for _ in 0..count {
+        pass_call(b, now_ns, now_ns)
+    }
+}
+
+test "Breaker.new names a failure_rate or min_calls that is out of range" {
+    assert (try Breaker.new(failure_rate: 0)).err() == .Some(ConfigError.FailureRate)
+    assert (try Breaker.new(failure_rate: 101)).err() == .Some(ConfigError.FailureRate)
+    assert (try Breaker.new(min_calls: 0)).err() == .Some(ConfigError.MinCalls)
+    assert (try Breaker.new(min_calls: MAX_MIN_CALLS + 1)).err() == .Some(ConfigError.MinCalls)
+
+    let top = Breaker.new(window_ns: 1, failure_rate: 100, min_calls: MAX_MIN_CALLS)?
+    assert top.state() == State.Closed
+    assert top.window_at(0) == Window { failures: 0, calls: 0 }
+}
+
+test "without a window the breaker keeps no window counts" {
+    let b = Breaker.new(failure_threshold: 3)?
+    fail_calls(b, 2, 10)
+    assert b.failures() == 2
+    assert b.window_at(10) == Window { failures: 0, calls: 0 }
+}
+
+test "rate mode opens on the share of failed calls, not on a run of them" {
+    let b = Breaker.new(failure_threshold: 2, cooldown_ns: 500, window_ns: 1_000, failure_rate: 50, min_calls: 10)?
+    pass_calls(b, 6, 100)
+    fail_calls(b, 4, 100)
+    // Four failures in a row are past `failure_threshold`, which rate mode doesn't use.
+    assert b.state() == State.Closed
+    assert b.failures() == 0
+    assert b.window_at(100) == Window { failures: 4, calls: 10 }
+
+    pass_calls(b, 1, 100)
+    fail_calls(b, 2, 100)
+    assert b.window_at(100) == Window { failures: 6, calls: 13 }
+    assert b.state() == State.Closed
+
+    // The seventh failure makes it 7 of 14, which is 50%.
+    fail_calls(b, 1, 120)
+    assert b.state() == State.Open
+    assert b.retry_after_at(120) == 500
+    assert b.window_at(120) == Window { failures: 0, calls: 0 }
+}
+
+test "rate mode waits for min_calls before it judges the rate" {
+    let b = Breaker.new(window_ns: 1_000, failure_rate: 50, min_calls: 10)?
+    fail_calls(b, 9, 5)
+    assert b.state() == State.Closed
+    assert b.window_at(5) == Window { failures: 9, calls: 9 }
+    fail_calls(b, 1, 5)
+    assert b.state() == State.Open
+}
+
+test "the window slides: the previous window counts for the part still covered" {
+    let b = Breaker.new(window_ns: 1_000, failure_rate: 50, min_calls: 10)?
+    fail_calls(b, 8, 100)
+    assert b.window_at(100) == Window { failures: 8, calls: 8 }
+    assert b.window_at(999) == Window { failures: 8, calls: 8 }
+    // Half of the first window is still inside the sliding window, a quarter, then none.
+    assert b.window_at(1_500) == Window { failures: 4, calls: 4 }
+    assert b.window_at(1_750) == Window { failures: 2, calls: 2 }
+    assert b.window_at(2_000) == Window { failures: 0, calls: 0 }
+
+    pass_calls(b, 1, 1_500)
+    assert b.window_at(1_500) == Window { failures: 4, calls: 5 }
+    fail_calls(b, 4, 1_500)
+    assert b.window_at(1_500) == Window { failures: 8, calls: 9 }
+    assert b.state() == State.Closed
+    fail_calls(b, 1, 1_500)
+    assert b.state() == State.Open
+}
+
+test "failures older than the window count for nothing" {
+    let b = Breaker.new(window_ns: 1_000, failure_rate: 50, min_calls: 10)?
+    fail_calls(b, 9, 0)
+    fail_calls(b, 1, 2_500)
+    assert b.state() == State.Closed
+    assert b.window_at(2_500) == Window { failures: 1, calls: 1 }
+}
+
+test "a report that arrives a window late joins the current window" {
+    let b = Breaker.new(window_ns: 1_000, failure_rate: 100, min_calls: 100)?
+    let slow = admit_at(b, 1_900)
+    pass_calls(b, 1, 2_100)
+    b.record_failure_at(move slow, 1_900)
+    assert b.window_at(2_100) == Window { failures: 1, calls: 2 }
+}
+
+test "closing the breaker starts an empty window" {
+    let b = Breaker.new(cooldown_ns: 10, window_ns: 1_000, failure_rate: 50, min_calls: 4)?
+    fail_calls(b, 4, 100)
+    assert b.state() == State.Open
+    pass_call(b, 110, 111)
+    assert b.state() == State.Closed
+    assert b.window_at(111) == Window { failures: 0, calls: 0 }
+
+    fail_calls(b, 3, 112)
+    assert b.state() == State.Closed
+    assert b.window_at(112) == Window { failures: 3, calls: 3 }
+    fail_calls(b, 1, 113)
+    assert b.state() == State.Open
+}
+
+test "a full window halves its counts and keeps its rate" {
+    let full = window_word(7, 600_000, WINDOW_COUNT_MASK)
+    let next = window_plus(full, 1)
+    assert next >> 40 == 7
+    assert window_failures(next) == 300_001
+    assert window_calls(next) == WINDOW_COUNT_MASK / 2 + 1
+    assert window_calls(window_plus(window_word(7, 0, 41), 0)) == 42
+}
+
+test "window_share is the uncovered part of the window in 1024ths, at any size" {
+    assert window_share(0, 1_000) == 1_024
+    assert window_share(500, 1_000) == 512
+    assert window_share(1_000, 1_000) == 0
+    assert window_share(2_000, 1_000) == 0
+    assert window_share(0, 1) == 1_024
+    assert window_share(0, std.u64.MAX) == 1_024
+    assert window_share(std.u64.MAX / 2, std.u64.MAX) == 512
+    assert window_share(std.u64.MAX, std.u64.MAX) == 0
+}
+
+test "rate mode takes the largest timestamps and the smallest and largest windows" {
+    let tiny = Breaker.new(window_ns: 1, failure_rate: 100, min_calls: 2)?
+    fail_calls(tiny, 1, std.u64.MAX - 1)
+    fail_calls(tiny, 1, std.u64.MAX)
+    assert tiny.state() == State.Open
+
+    let huge = Breaker.new(window_ns: std.u64.MAX, failure_rate: 100, min_calls: 2)?
+    fail_calls(huge, 1, 0)
+    assert huge.window_at(std.u64.MAX - 1) == Window { failures: 1, calls: 1 }
+    fail_calls(huge, 1, std.u64.MAX - 1)
+    assert huge.state() == State.Open
+}
+
+test "a slow success counts as a failure" {
+    let b = Breaker.new(failure_threshold: 2, cooldown_ns: 100, slow_call_ns: 50)?
+    pass_call(b, 1_000, 1_050)
+    assert b.failures() == 1
+    // One nanosecond under the limit is a success, and clears the run.
+    pass_call(b, 1_060, 1_109)
+    assert b.failures() == 0
+
+    pass_call(b, 1_110, 1_160)
+    pass_call(b, 1_200, 1_300)
+    assert b.state() == State.Open
+    assert b.retry_after_at(1_300) == 100
+
+    // A slow probe reopens the breaker, a fast one closes it.
+    pass_call(b, 1_400, 1_460)
+    assert b.state() == State.Open
+    assert b.retry_after_at(1_460) == 100
+    pass_call(b, 1_560, 1_570)
+    assert b.state() == State.Closed
+}
+
+test "slow calls fill the window in rate mode" {
+    let b = Breaker.new(window_ns: 10_000, failure_rate: 50, min_calls: 4, slow_call_ns: 50)?
+    pass_call(b, 100, 110)
+    pass_call(b, 100, 120)
+    pass_call(b, 100, 150)
+    assert b.window_at(150) == Window { failures: 1, calls: 3 }
+    pass_call(b, 200, 900)
+    assert b.state() == State.Open
+}
+
+test "Breaker.call times the closure and counts a slow one as a failure" {
+    provide { std.sys.Clock.Test } {
+        let b = Breaker.new(failure_threshold: 1, slow_call_ns: 1_000)?
+        // A clock well past zero, so a call that forgot when it started would look slow.
+        std.sys.Clock.Test.advance(std.time.nanos(50_000))
+        let quick: Result<u64, Boom> = b.call() {
+            std.sys.Clock.Test.advance(std.time.nanos(999))
+            .Ok(1)
+        }?
+        assert quick == .Ok(1)
+        assert b.state() == State.Closed
+
+        let slow: Result<u64, Boom> = b.call() {
+            std.sys.Clock.Test.advance(std.time.nanos(1_000))
+            .Ok(2)
+        }?
+        // The caller still gets the answer; the breaker opens for the calls that follow.
+        assert slow == .Ok(2)
+        assert b.state() == State.Open
+    }
+}
+
+test "Clock entry points feed the window" {
+    provide { std.sys.Clock.Test } {
+        let b = Breaker.new(cooldown_ns: 100, window_ns: 1_000, failure_rate: 50, min_calls: 2)?
+        std.sys.Clock.Test.advance(std.time.nanos(5_000))
+        let p1 = b.acquire()?
+        b.record_success(move p1)
+        assert b.window() == Window { failures: 0, calls: 1 }
+
+        let p2 = b.acquire()?
+        b.record_failure(move p2)
+        assert b.state() == State.Open
+        assert b.retry_after() == 100
+    }
+}
+
+test "probes that hold every slot past probe_timeout_ns count as failed" {
+    let b = Breaker.new(failure_threshold: 1, cooldown_ns: 100, probes: 2, success_threshold: 2, probe_timeout_ns: 50)?
+    fail_calls(b, 1, 0)
+    let p1 = admit_at(b, 100)
+    let p2 = admit_at(b, 120)
+    // The timeout runs from the probe that took the last slot.
+    assert rejection_at(b, 169) == .Some(Rejected { state: State.HalfOpen, retry_after_ns: 0 })
+    assert b.state() == State.HalfOpen
+    assert rejection_at(b, 170) == .Some(Rejected { state: State.Open, retry_after_ns: 100 })
+    assert b.state() == State.Open
+    assert b.retry_after_at(170) == 100
+
+    // The probes that hung are ignored when they report at last.
+    b.record_success_at(move p1, 171)
+    assert b.state() == State.Open
+    b.record_failure_at(move p2, 180)
+    assert b.retry_after_at(180) == 90
+
+    pass_call(b, 270, 271)
+    assert b.state() == State.HalfOpen
+    pass_call(b, 272, 273)
+    assert b.state() == State.Closed
+}
+
+test "a free probe slot keeps the timeout from firing" {
+    let b = Breaker.new(failure_threshold: 1, cooldown_ns: 100, probes: 2, success_threshold: 3, probe_timeout_ns: 50)?
+    fail_calls(b, 1, 0)
+    let stuck = admit_at(b, 100)
+    pass_call(b, 110, 115)
+    // One slot is free, however old the other probe is.
+    let late = admit_at(b, 400)
+    assert late.is_probe()
+    assert rejection_at(b, 449) == .Some(Rejected { state: State.HalfOpen, retry_after_ns: 0 })
+    assert rejection_at(b, 450) == .Some(Rejected { state: State.Open, retry_after_ns: 100 })
+    b.cancel(move stuck)
+    b.cancel(move late)
+}
+
+test "without probe_timeout_ns a probe that never reports keeps its slot" {
+    let b = Breaker.new(failure_threshold: 1, cooldown_ns: 100)?
+    fail_calls(b, 1, 0)
+    let stuck = admit_at(b, 100)
+    assert rejection_at(b, 1_000_000_000_000) == .Some(Rejected { state: State.HalfOpen, retry_after_ns: 0 })
+    b.cancel(move stuck)
+}
+
+test "take_change reports each change of state once" {
+    let b = Breaker.new(failure_threshold: 1, cooldown_ns: 10)?
+    assert b.take_change() == .None
+
+    fail_calls(b, 1, 0)
+    assert b.take_change() == .Some(Change { from: State.Closed, to: State.Open })
+    assert b.take_change() == .None
+
+    let probe = admit_at(b, 10)
+    assert b.take_change() == .Some(Change { from: State.Open, to: State.HalfOpen })
+    b.record_success_at(move probe, 11)
+    assert b.take_change() == .Some(Change { from: State.HalfOpen, to: State.Closed })
+    assert b.take_change() == .None
+}
+
+test "take_change folds the changes between two reports into one" {
+    let b = Breaker.new(failure_threshold: 1, cooldown_ns: 10)?
+    fail_calls(b, 1, 0)
+    b.reset()
+    // Opened and closed again since the last report.
+    assert b.take_change() == .None
+
+    b.trip_at(20)
+    assert b.take_change() == .Some(Change { from: State.Closed, to: State.Open })
+    // A probe that fails leaves the breaker open, as it was.
+    fail_calls(b, 1, 30)
+    assert b.state() == State.Open
+    assert b.take_change() == .None
+
+    pass_call(b, 40, 41)
+    assert b.take_change() == .Some(Change { from: State.Open, to: State.Closed })
+}
+
+test "on_change runs its hook once for a change" {
+    let b = Breaker.new(failure_threshold: 1)?
+    let opened = std.sync.Atomic.new<u64>(0)
+    b.on_change() { _change => opened.store(99, std.sync.Ordering.Release) }
+    assert opened.load(std.sync.Ordering.Acquire) == 0
+
+    fail_calls(b, 1, 0)
+    b.on_change() { change =>
+        if change.to == State.Open {
+            let _ = opened.fetch_add(1, std.sync.Ordering.AcqRel)
+        }
+    }
+    b.on_change() { _change => opened.store(99, std.sync.Ordering.Release) }
+    assert opened.load(std.sync.Ordering.Acquire) == 1
+}
+
+@budget(max_heap_allocs: 0)
+priv fn modes_zero_alloc(rounds: u64) -> u64 needs { std.test.Asserts } fails { ConfigError } {
+    let changes: u64 = 0
+    for i in 0..rounds {
+        let b = Breaker.new(
+            cooldown_ns: 10,
+            window_ns: 100,
+            failure_rate: 50,
+            min_calls: 4,
+            slow_call_ns: 5,
+            probe_timeout_ns: 20,
+        )?
+        let t = i * 1_000
+        pass_call(b, t, t + 1)
+        pass_call(b, t, t + 9)
+        fail_calls(b, 2, t + 10)
+        if b.take_change() is .Some(_) {
+            changes += 1
+        }
+        let stuck = admit_at(b, t + 20)
+        if rejection_at(b, t + 40) is .Some(_) {
+            b.record_success_at(move stuck, t + 41)
+        } else {
+            b.cancel(move stuck)
+        }
+        pass_call(b, t + 50, t + 51)
+        if b.take_change() is .Some(_) {
+            changes += 1
+        }
+        if b.window_at(t + 51).calls == 0 {
+            changes += 1
+        }
+    }
+    changes
+}
+
+test "the window, slow calls, probe timeout and change reports allocate nothing" {
+    assert modes_zero_alloc(5_000)? == 15_000
+}
+
+priv fn window_hammer(b: Breaker, id: u64, rounds: u64, now_ns: u64) -> u64 {
+    let admitted: u64 = 0
+    for i in 0..rounds {
+        admitted += try {
+            let p = b.acquire_at(now_ns)?
+            if (i + id) % 3 == 0 {
+                b.record_failure_at(move p, now_ns)
+            } else {
+                b.record_success_at(move p, now_ns)
+            }
+            1u64
+        } catch {
+            Rejected { .. } => 0u64
+        }
+    }
+    admitted
+}
+
+test "concurrent reports in one window lose no call" {
+    // A rate of 100% is never reached here, so the breaker stays closed and every call counts.
+    let b = Breaker.new(window_ns: 1_000_000, failure_rate: 100, min_calls: MAX_MIN_CALLS)?
+    let rounds: u64 = 30_000
+    let admitted: u64 = provide { std.tasks.PoolTasks } {
+        scope {
+            let f1 = fork { window_hammer(b, 0, rounds, 500) }
+            let f2 = fork { window_hammer(b, 1, rounds, 500) }
+            let f3 = fork { window_hammer(b, 2, rounds, 500) }
+            let f4 = fork { window_hammer(b, 3, rounds, 500) }
+            std.tasks.Task.join_ok(move f1) + std.tasks.Task.join_ok(move f2)
+                + std.tasks.Task.join_ok(move f3) + std.tasks.Task.join_ok(move f4)
+        }
+    }
+    assert admitted == rounds * 4
+    assert b.state() == State.Closed
+    // Each thread fails every third call, and the four start that cycle at different points.
+    assert b.window_at(500) == Window { failures: 40_000, calls: 120_000 }
+}
+
+priv fn moving_hammer(
+    b: Breaker,
+    clock: std.sync.Atomic<u64>,
+    same: std.sync.Atomic<u64>,
+    admitted: std.sync.Atomic<u64>,
+    id: u64,
+    rounds: u64,
+) -> u64 {
+    let opened: u64 = 0
+    for i in 0..rounds {
+        let now = clock.fetch_add(37, std.sync.Ordering.AcqRel)
+        let ran: u64 = try {
+            let p = b.acquire_at(now)?
+            if (i + id) % 2 == 0 {
+                b.record_failure_at(move p, now)
+            } else {
+                b.record_success_at(move p, now)
+            }
+            1u64
+        } catch {
+            Rejected { .. } => 0u64
+        }
+        let _ = admitted.fetch_add(ran, std.sync.Ordering.AcqRel)
+        if b.take_change() is .Some(change) {
+            if change.from == change.to {
+                let _ = same.fetch_add(1, std.sync.Ordering.AcqRel)
+            }
+            if change.to == State.Open {
+                opened += 1
+            }
+        }
+    }
+    opened
+}
+
+test "concurrent callers in rate mode, with windows turning over, keep the breaker sound" {
+    let b = Breaker.new(
+        cooldown_ns: 2_000,
+        probes: 2,
+        success_threshold: 2,
+        window_ns: 1_000,
+        failure_rate: 50,
+        min_calls: 8,
+        probe_timeout_ns: 500,
+    )?
+    let clock = std.sync.Atomic.new<u64>(0)
+    let same = std.sync.Atomic.new<u64>(0)
+    let admitted = std.sync.Atomic.new<u64>(0)
+    let rounds: u64 = 30_000
+    let opened: u64 = provide { std.tasks.PoolTasks } {
+        scope {
+            let f1 = fork { moving_hammer(b, clock, same, admitted, 0, rounds) }
+            let f2 = fork { moving_hammer(b, clock, same, admitted, 1, rounds) }
+            let f3 = fork { moving_hammer(b, clock, same, admitted, 2, rounds) }
+            let f4 = fork { moving_hammer(b, clock, same, admitted, 3, rounds) }
+            std.tasks.Task.join_ok(move f1) + std.tasks.Task.join_ok(move f2)
+                + std.tasks.Task.join_ok(move f3) + std.tasks.Task.join_ok(move f4)
+        }
+    }
+    // Half the calls fail, so the breaker opened many times and each was reported.
+    assert opened > 10
+    assert same.load(std.sync.Ordering.Acquire) == 0
+    let ran = admitted.load(std.sync.Ordering.Acquire)
+    assert ran > 0 && ran < rounds * 4
+    assert clock.load(std.sync.Ordering.Acquire) == rounds * 4 * 37
+
+    // Whatever state it ended in, it still completes a cycle by hand.
+    b.reset()
+    let _ = b.take_change()
+    b.trip_at(rounds * 4 * 37)
+    assert b.take_change() == .Some(Change { from: State.Closed, to: State.Open })
+}
+
+priv fn change_taker(
+    b: Breaker,
+    done: std.sync.Atomic<u64>,
+    opens: std.sync.Atomic<u64>,
+    closes: std.sync.Atomic<u64>,
+) {
+    loop (last: bool = false) {
+        if b.take_change() is .Some(change) {
+            if change.to == State.Open {
+                let _ = opens.fetch_add(1, std.sync.Ordering.AcqRel)
+            } else {
+                let _ = closes.fetch_add(1, std.sync.Ordering.AcqRel)
+            }
+        }
+        if last {
+            break
+        }
+        continue(done.load(std.sync.Ordering.Acquire) == 1)
+    }
+}
+
+/// Spins until some taker has been handed the state `b` is in now.
+priv fn await_report(b: Breaker) {
+    let epoch = epoch_of(b.word.load(std.sync.Ordering.Acquire))
+    loop (seen: u64 = b.reported.load(std.sync.Ordering.Acquire)) {
+        if (seen >> 2) == epoch {
+            break
+        }
+        continue(b.reported.load(std.sync.Ordering.Acquire))
+    }
+}
+
+test "of several concurrent callers, exactly one is handed each change" {
+    let b = Breaker.new(Config {})?
+    let done = std.sync.Atomic.new<u64>(0)
+    let opens = std.sync.Atomic.new<u64>(0)
+    let closes = std.sync.Atomic.new<u64>(0)
+    let cycles: u64 = 20_000
+    provide { std.tasks.PoolTasks } {
+        scope {
+            let f1 = fork { change_taker(b, done, opens, closes) }
+            let f2 = fork { change_taker(b, done, opens, closes) }
+            let f3 = fork { change_taker(b, done, opens, closes) }
+            let f4 = fork { change_taker(b, done, opens, closes) }
+            for i in 0..cycles {
+                b.trip_at(i)
+                await_report(b)
+                b.reset()
+                await_report(b)
+            }
+            done.store(1, std.sync.Ordering.Release)
+            std.tasks.Task.join_ok(move f1)
+            std.tasks.Task.join_ok(move f2)
+            std.tasks.Task.join_ok(move f3)
+            std.tasks.Task.join_ok(move f4)
+        }
+    }
+    assert opens.load(std.sync.Ordering.Acquire) == cycles
+    assert closes.load(std.sync.Ordering.Acquire) == cycles
+}
+
+test "trip, reset and a whole cycle keep the breaker's modes" {
+    let rate = Breaker.new(cooldown_ns: 10, window_ns: 1_000, failure_rate: 100, min_calls: 50)?
+    rate.trip_at(100)
+    rate.reset()
+    pass_calls(rate, 1, 200)
+    fail_calls(rate, 1, 200)
+    assert rate.window_at(200) == Window { failures: 1, calls: 2 }
+    rate.trip_at(300)
+    pass_call(rate, 310, 311)
+    assert rate.state() == State.Closed
+    pass_calls(rate, 3, 320)
+    assert rate.window_at(320) == Window { failures: 0, calls: 3 }
+
+    let slow = Breaker.new(failure_threshold: 1, cooldown_ns: 10, slow_call_ns: 50)?
+    slow.trip_at(0)
+    slow.reset()
+    let held = admit_at(slow, 10)
+    slow.cancel(move held)
+    pass_call(slow, 20, 70)
+    assert slow.state() == State.Open
+    // Half-open, after a cancelled probe, a slow probe still reopens it.
+    let probe = admit_at(slow, 80)
+    slow.cancel(move probe)
+    pass_call(slow, 90, 140)
+    assert slow.state() == State.Open
+    assert slow.retry_after_at(140) == 10
+}
+
+test "a window near full still counts each call, and halves when it is full" {
+    let b = Breaker.new(window_ns: 1_000, failure_rate: 100, min_calls: MAX_MIN_CALLS)?
+    let stamp = window_stamp(0, 0)
+    b.window.store(window_word(stamp, 10, WINDOW_COUNT_MASK - 1), std.sync.Ordering.Release)
+    pass_calls(b, 1, 5)
+    assert b.window_at(5) == Window { failures: 10, calls: WINDOW_COUNT_MASK }
+    fail_calls(b, 1, 5)
+    assert b.window_at(5) == Window { failures: 6, calls: WINDOW_COUNT_MASK / 2 + 1 }
+    fail_calls(b, 1, 5)
+    assert b.window_at(5) == Window { failures: 7, calls: WINDOW_COUNT_MASK / 2 + 2 }
+}

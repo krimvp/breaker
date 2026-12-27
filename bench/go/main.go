@@ -65,6 +65,16 @@ func newGobreaker(cooldown time.Duration) gobreakerGuard {
 	})}
 }
 
+// newGobreakerRate opens when half of at least 20 calls in a 10 second interval failed.
+func newGobreakerRate() gobreakerGuard {
+	return gobreakerGuard{gobreaker.NewCircuitBreaker[uint64](gobreaker.Settings{
+		MaxRequests: 1,
+		Interval:    10 * time.Second,
+		Timeout:     time.Hour,
+		ReadyToTrip: func(c gobreaker.Counts) bool { return c.Requests >= 20 && c.TotalFailures*2 >= c.Requests },
+	})}
+}
+
 func trip(g guard) {
 	for i := 0; i < threshold; i++ {
 		g.call(func() (uint64, error) { return 0, errDown })
@@ -91,8 +101,7 @@ func report(name, workload string, n int, took []int64, total uint64) {
 	fmt.Printf("%s\t%s\t%d\t%d.%03d\n", name, workload, n, ps/1000, ps%1000)
 }
 
-func bench(workload string, flaky, open bool) {
-	g := newGobreaker(time.Hour)
+func bench(workload string, g gobreakerGuard, flaky, open bool) {
 	if open {
 		trip(g)
 	}
@@ -106,8 +115,7 @@ func bench(workload string, flaky, open bool) {
 	report("gobreaker", workload, 1, took, calls)
 }
 
-func benchShared(workload string, flaky bool) {
-	g := newGobreaker(time.Hour)
+func benchShared(workload string, g gobreakerGuard, flaky bool) {
 	took := make([]int64, 0, samples)
 	for s := 0; s < samples; s++ {
 		var wg sync.WaitGroup
@@ -178,11 +186,13 @@ func outage(name string, g guard) {
 }
 
 func main() {
-	bench("closed", false, false)
-	bench("flaky", true, false)
-	bench("open", false, true)
-	benchShared("closed", false)
-	benchShared("flaky", true)
+	bench("closed", newGobreaker(time.Hour), false, false)
+	bench("flaky", newGobreaker(time.Hour), true, false)
+	bench("open", newGobreaker(time.Hour), false, true)
+	benchShared("closed", newGobreaker(time.Hour), false)
+	benchShared("flaky", newGobreaker(time.Hour), true)
+	bench("rate", newGobreakerRate(), true, false)
+	benchShared("rate", newGobreakerRate(), true)
 	for r := 0; r < outageRuns; r++ {
 		outage("gobreaker", newGobreaker(time.Millisecond))
 		outage("go-none", bare{})

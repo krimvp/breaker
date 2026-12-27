@@ -4,17 +4,22 @@
 /// go through, **open** while it rejects them, and **half-open** while it lets a few trial
 /// calls (probes) through to see whether the dependency has recovered:
 ///
-/// - Closed: every call is admitted. `failure_threshold` failures in a row open the breaker.
+/// - Closed: every call is admitted. `failure_threshold` failures in a row open the breaker,
+///   or, with `window_ns` set, a `failure_rate` over that sliding window.
 /// - Open: every call is rejected until `cooldown_ns` has passed since it opened.
 /// - Half-open: at most `probes` calls run at once. `success_threshold` successes close the
 ///   breaker again; one failure reopens it and restarts the cooldown.
+///
+/// With `slow_call_ns` set, a call that succeeds but takes that long counts as a failure.
+/// With `probe_timeout_ns` set, probes that don't report in time count as failed.
+/// [[Breaker.take_change]] reports each change of state to one caller.
 ///
 /// [[Breaker.acquire]] hands out a linear [[Permit]], so the compiler checks that every
 /// admitted call reports back exactly once through [[Breaker.record_success]],
 /// [[Breaker.record_failure]] or [[Breaker.cancel]]. [[Breaker.call]] does all of that around
 /// one closure.
 ///
-/// The state lives inline in two `std.sync.Atomic<u64>` words, so a `Breaker` owns no heap
+/// The state lives inline in six `std.sync.Atomic<u64>` words, so a `Breaker` owns no heap
 /// bytes and no descriptors, and every borrow (across `fork`, or through
 /// `std.sync.Shared.new(breaker)` when it has to escape) sees the same state. Each transition
 /// is one compare-and-swap on the state word. Every change of state starts a new epoch, and a
@@ -30,11 +35,14 @@ namespace breaker
 pub const MAX_FAILURE_THRESHOLD: u64 = 4_294_967_295
 /// Largest `probes` and `success_threshold` a [[Config]] may ask for (`2^16 - 1`).
 pub const MAX_PROBES: u64 = 65_535
+/// Largest `min_calls` a [[Config]] may ask for.
+pub const MAX_MIN_CALLS: u32 = 100_000
 
 /// Settings of a [[Breaker]].
 @derive(Copy, Eq, Show)
 pub struct Config {
     /// Failures in a row, while closed, that open the breaker. `1..=MAX_FAILURE_THRESHOLD`.
+    /// Not used when `window_ns` is set.
     pub failure_threshold: u64 = 5,
     /// How long the breaker stays open before it admits the first probe, in nanoseconds.
     /// `0` lets the next call probe at once.
@@ -43,6 +51,19 @@ pub struct Config {
     pub probes: u64 = 1,
     /// Probe successes that close the breaker again. `1..=MAX_PROBES`.
     pub success_threshold: u64 = 1,
+    /// Length of the sliding window, in nanoseconds, over which `failure_rate` is judged.
+    /// `0`, the default, counts failures in a row instead.
+    pub window_ns: u64 = 0,
+    /// Percentage of the calls in the window that must fail to open the breaker. `1..=100`.
+    pub failure_rate: u32 = 50,
+    /// Calls the window must hold before its rate is judged. `1..=MAX_MIN_CALLS`.
+    pub min_calls: u32 = 20,
+    /// A call that succeeds but takes at least this long, in nanoseconds, counts as a
+    /// failure. `0`, the default, turns this off.
+    pub slow_call_ns: u64 = 0,
+    /// Half-open, once every probe slot has been taken for this long, in nanoseconds, the
+    /// probes count as failed and the breaker reopens. `0`, the default, waits for them.
+    pub probe_timeout_ns: u64 = 0,
 }
 
 /// The field of a [[Config]] that is out of range.
@@ -54,6 +75,10 @@ pub enum ConfigError {
     Probes,
     /// `success_threshold` is `0` or above [[MAX_PROBES]].
     SuccessThreshold,
+    /// `failure_rate` is `0` or above `100`.
+    FailureRate,
+    /// `min_calls` is `0` or above [[MAX_MIN_CALLS]].
+    MinCalls,
 }
 
 /// What a [[Breaker]] is doing with calls.
@@ -77,33 +102,62 @@ pub struct Rejected {
     pub retry_after_ns: u64,
 }
 
+/// A change of state, as [[Breaker.take_change]] reports it.
+@derive(Copy, Eq, Show)
+pub struct Change {
+    /// The state at the previous report.
+    pub from: State,
+    /// The state now.
+    pub to: State,
+}
+
+/// The calls a breaker in rate mode is judging, as [[Breaker.window_at]] estimates them.
+@derive(Copy, Eq, Show)
+pub struct Window {
+    /// Failed and slow calls in the sliding window.
+    pub failures: u64,
+    /// All reported calls in the sliding window.
+    pub calls: u64,
+}
+
 /// One admitted call. Hand it back with [[Breaker.record_success]],
 /// [[Breaker.record_failure]] or [[Breaker.cancel]].
 pub linear struct Permit {
     priv epoch: u64,
     priv probe: bool,
+    priv started_ns: u64,
 }
 
 /// `true` when the call is a probe, admitted while the breaker was half-open.
 @inline
 pub fn Permit.is_probe(p: Permit) -> bool { p.probe }
 
-/// Thread-safe circuit breaker with its state inline in two atomics.
+/// Thread-safe circuit breaker with its state inline in six atomics.
 pub struct Breaker {
     priv word: std.sync.Atomic<u64>,
     priv opened_at_ns: std.sync.Atomic<u64>,
+    priv probed_at_ns: std.sync.Atomic<u64>,
+    priv reported: std.sync.Atomic<u64>,
     priv config: Config,
+    // Rate mode writes the window on every call. The gap keeps it off the cache lines of
+    // the fields above, which every call reads.
+    priv gap: [u64; 7],
+    priv window: std.sync.Atomic<u64>,
+    priv window_before: std.sync.Atomic<u64>,
 }
 
-// The state word is `tag:2 | epoch:30 | payload:32`. The payload is the run of failures
-// while closed, and `in_flight:16 | successes:16` while half-open.
+// The state word is `tag:2 | timed:1 | epoch:29 | payload:32`. The payload is the run of
+// failures while closed, and `in_flight:16 | successes:16` while half-open. `timed` is set for
+// good when `slow_call_ns` or `window_ns` is, so the calls that load the word anyway learn
+// from it whether a success has to look at the time.
 priv const TAG_CLOSED: u64 = 0
 // `Opening` is the instant between winning the swap that opens the breaker and publishing
 // `opened_at_ns`. Only the thread that won leaves it; everyone else reads it as `Open`.
 priv const TAG_OPENING: u64 = 1
 priv const TAG_OPEN: u64 = 2
 priv const TAG_HALF_OPEN: u64 = 3
-priv const EPOCH_MASK: u64 = 1_073_741_823
+priv const TIMED_BIT: u64 = 2_305_843_009_213_693_952
+priv const EPOCH_MASK: u64 = 536_870_911
 priv const PAYLOAD_MASK: u64 = 4_294_967_295
 priv const COUNT_MASK: u64 = 65_535
 
@@ -115,9 +169,10 @@ priv enum Phase {
     HalfOpen { in_flight: u64, successes: u64 },
 }
 
+/// A state word that keeps the `timed` bit of `from`, the word it replaces.
 @inline
-priv fn pack(tag: u64, epoch: u64, payload: u64) -> u64 {
-    (tag << 62) | (epoch << 32) | payload
+priv fn pack(from: u64, tag: u64, epoch: u64, payload: u64) -> u64 {
+    (from & TIMED_BIT) | (tag << 62) | (epoch << 32) | payload
 }
 
 @inline
@@ -127,11 +182,11 @@ priv fn epoch_of(word: u64) -> u64 { (word >> 32) & EPOCH_MASK }
 priv fn next_epoch(epoch: u64) -> u64 { (epoch + 1) & EPOCH_MASK }
 
 @inline
-priv fn closed_word(epoch: u64, failures: u64) -> u64 { pack(TAG_CLOSED, epoch, failures) }
+priv fn closed_word(from: u64, epoch: u64, failures: u64) -> u64 { pack(from, TAG_CLOSED, epoch, failures) }
 
 @inline
-priv fn half_open_word(epoch: u64, in_flight: u64, successes: u64) -> u64 {
-    pack(TAG_HALF_OPEN, epoch, (in_flight << 16) | successes)
+priv fn half_open_word(from: u64, epoch: u64, in_flight: u64, successes: u64) -> u64 {
+    pack(from, TAG_HALF_OPEN, epoch, (in_flight << 16) | successes)
 }
 
 priv fn phase_of(word: u64) -> Phase {
@@ -148,19 +203,172 @@ priv fn phase_of(word: u64) -> Phase {
     }
 }
 
+// A window word is `stamp:24 | failures:20 | calls:20`, and the stamp is
+// `epoch:4 | index:20`: the low bits of the breaker's epoch and of `now_ns / window_ns`.
+// `window` holds the current window and `window_before` the one it replaced. A word whose
+// stamp isn't the expected one is from another time or another closed period, and counts for
+// nothing, so a change of state clears the window without touching it.
+priv const WINDOW_INDEX_MASK: u64 = 1_048_575
+priv const WINDOW_COUNT_MASK: u64 = 1_048_575
+priv const WINDOW_EPOCH_MASK: u64 = 15
+// A report that arrives up to this many windows late still joins the current window.
+priv const WINDOW_LATE: u64 = 2
+// A window this close to full is added to with a compare-and-swap, which can halve it. The
+// room left is for the threads that are between their load and their add.
+priv const WINDOW_SLACK: u64 = 4_096
+
+@inline
+priv fn window_stamp(epoch: u64, index: u64) -> u64 {
+    ((epoch & WINDOW_EPOCH_MASK) << 20) | (index & WINDOW_INDEX_MASK)
+}
+
+@inline
+priv fn window_word(stamp: u64, failures: u64, calls: u64) -> u64 {
+    (stamp << 40) | (failures << 20) | calls
+}
+
+@inline
+priv fn window_failures(word: u64) -> u64 { (word >> 20) & WINDOW_COUNT_MASK }
+
+@inline
+priv fn window_calls(word: u64) -> u64 { word & WINDOW_COUNT_MASK }
+
+/// `true` when a call stamped `stamp` belongs in the window `word`: the same closed period,
+/// and the same window or one that started at most `WINDOW_LATE` windows earlier.
+@inline
+priv fn window_holds(word: u64, stamp: u64) -> bool {
+    let held = word >> 40
+    if (held >> 20) != (stamp >> 20) {
+        return false
+    }
+    let ahead = ((held & WINDOW_INDEX_MASK) + WINDOW_INDEX_MASK + 1 - (stamp & WINDOW_INDEX_MASK))
+        & WINDOW_INDEX_MASK
+    ahead <= WINDOW_LATE
+}
+
+/// `word` with one more call. A full window halves both counts first, which keeps its rate.
+@inline
+priv fn window_plus(word: u64, failed: u64) -> u64 {
+    let calls = window_calls(word)
+    let failures = window_failures(word)
+    if calls == WINDOW_COUNT_MASK {
+        window_word(word >> 40, failures / 2 + failed, calls / 2 + 1)
+    } else {
+        window_word(word >> 40, failures + failed, calls + 1)
+    }
+}
+
+/// The share of the previous window that the sliding window still covers when `elapsed_ns`
+/// of the current one have passed, in 1024ths.
+priv fn window_share(elapsed_ns: u64, window_ns: u64) -> u64 {
+    let left = std.u64.saturating_sub(window_ns, elapsed_ns)
+    if window_ns >= 1_048_576 {
+        let share = left / (window_ns >> 10)
+        if share > 1_024 { 1_024 } else { share }
+    } else {
+        left * 1_024 / window_ns
+    }
+}
+
+/// The sliding window's counts: all of `current`, plus the share of `before` that is still
+/// inside it, when `before` is the window just ahead of `current`.
+priv fn window_sum(current: u64, before: u64, elapsed_ns: u64, window_ns: u64) -> Window {
+    let stamp = current >> 40
+    let index = stamp & WINDOW_INDEX_MASK
+    let expected = (stamp & (WINDOW_EPOCH_MASK << 20)) | ((index + WINDOW_INDEX_MASK) & WINDOW_INDEX_MASK)
+    let failures = window_failures(current)
+    let calls = window_calls(current)
+    if (before >> 40) != expected {
+        return Window { failures, calls }
+    }
+    let share = window_share(elapsed_ns, window_ns)
+    Window {
+        failures: failures + ((window_failures(before) * share) >> 10),
+        calls: calls + ((window_calls(before) * share) >> 10),
+    }
+}
+
+/// Adds one call at `now_ns` to the window of the closed period `epoch`, and says whether
+/// the window's failure rate now opens the breaker.
+priv fn window_record(b: Breaker, epoch: u64, now_ns: u64, failed: bool) -> bool {
+    let window_ns = b.config.window_ns
+    let index = now_ns / window_ns
+    let stamp = window_stamp(epoch, index)
+    let one: u64 = if failed { 1 } else { 0 }
+    let first = b.window.load(std.sync.Ordering.Acquire)
+    let current = if window_holds(first, stamp) && window_calls(first) < WINDOW_COUNT_MASK - WINDOW_SLACK {
+        // The usual case is one add that never retries. If another thread turned the
+        // window over since the load, the call lands in the new window.
+        let step = (one << 20) | 1
+        b.window.fetch_add(step, std.sync.Ordering.AcqRel) + step
+    } else {
+        loop (cur: u64 = first) {
+            let holds = window_holds(cur, stamp)
+            let next = if holds { window_plus(cur, one) } else { window_word(stamp, one, 1) }
+            let (actual, won) = b.window.compare_exchange(
+                cur,
+                next,
+                std.sync.Ordering.AcqRel,
+                std.sync.Ordering.Acquire,
+            )
+            if won {
+                if !holds {
+                    b.window_before.store(cur, std.sync.Ordering.Release)
+                }
+                break next
+            }
+            continue(actual)
+        }
+    }
+    if !failed {
+        return false
+    }
+    // A late report joined a newer window, whose start is the closest known time.
+    let elapsed_ns = if (current >> 40) == stamp { now_ns % window_ns } else { 0 }
+    let before = b.window_before.load(std.sync.Ordering.Acquire)
+    let seen = window_sum(current, before, elapsed_ns, window_ns)
+    seen.calls >= b.config.min_calls.to_u64() && seen.failures * 100 >= b.config.failure_rate.to_u64() * seen.calls
+}
+
+// The report word is `epoch:30 | state:2`: the last change [[Breaker.take_change]] gave out.
+priv const REPORT_CLOSED: u64 = 0
+priv const REPORT_OPEN: u64 = 1
+priv const REPORT_HALF_OPEN: u64 = 2
+
+priv fn report_code(word: u64) -> u64 {
+    let tag = word >> 62
+    if tag == TAG_CLOSED {
+        REPORT_CLOSED
+    } else if tag == TAG_HALF_OPEN {
+        REPORT_HALF_OPEN
+    } else {
+        REPORT_OPEN
+    }
+}
+
+priv fn report_state(code: u64) -> State {
+    if code == REPORT_CLOSED {
+        State.Closed
+    } else if code == REPORT_HALF_OPEN {
+        State.HalfOpen
+    } else {
+        State.Open
+    }
+}
+
 /// Opens the breaker from the state `cur`, stamping `now_ns` as the start of the cooldown.
 /// Returns the word it found and whether it won, as `compare_exchange` does.
 priv fn open_from(b: Breaker, cur: u64, now_ns: u64) -> (u64, bool) {
     let epoch = next_epoch(epoch_of(cur))
     let (actual, won) = b.word.compare_exchange(
         cur,
-        pack(TAG_OPENING, epoch, 0),
+        pack(cur, TAG_OPENING, epoch, 0),
         std.sync.Ordering.AcqRel,
         std.sync.Ordering.Acquire,
     )
     if won {
         b.opened_at_ns.store(now_ns, std.sync.Ordering.Release)
-        b.word.store(pack(TAG_OPEN, epoch, 0), std.sync.Ordering.Release)
+        b.word.store(pack(cur, TAG_OPEN, epoch, 0), std.sync.Ordering.Release)
     }
     (actual, won)
 }
@@ -177,10 +385,22 @@ pub fn Breaker.new(config: Config) -> Breaker fails { ConfigError } {
     if config.success_threshold == 0 || config.success_threshold > MAX_PROBES {
         fail ConfigError.SuccessThreshold
     }
+    if config.failure_rate == 0 || config.failure_rate > 100 {
+        fail ConfigError.FailureRate
+    }
+    if config.min_calls == 0 || config.min_calls > MAX_MIN_CALLS {
+        fail ConfigError.MinCalls
+    }
+    let timed: u64 = if (config.slow_call_ns | config.window_ns) != 0 { TIMED_BIT } else { 0 }
     Breaker {
-        word: std.sync.Atomic.new<u64>(closed_word(0, 0)),
+        word: std.sync.Atomic.new<u64>(closed_word(timed, 0, 0)),
         opened_at_ns: std.sync.Atomic.new<u64>(0),
+        probed_at_ns: std.sync.Atomic.new<u64>(0),
+        reported: std.sync.Atomic.new<u64>(0),
         config,
+        gap: [0, 0, 0, 0, 0, 0, 0],
+        window: std.sync.Atomic.new<u64>(0),
+        window_before: std.sync.Atomic.new<u64>(0),
     }
 }
 
@@ -200,13 +420,78 @@ pub fn Breaker.state(b: Breaker) -> State {
     }
 }
 
-/// Failures in a row since the last success, while closed; `0` in the other states.
+/// Failures in a row since the last success, while closed; `0` in the other states, and in
+/// rate mode, where [[Breaker.window_at]] has the counts.
 pub fn Breaker.failures(b: Breaker) -> u64 {
     match phase_of(b.word.load(std.sync.Ordering.Acquire)) {
         Phase.Closed { failures } => failures,
         Phase.Opening => 0,
         Phase.Open => 0,
         Phase.HalfOpen { .. } => 0,
+    }
+}
+
+/// The failures and calls the sliding window holds at `now_ns`, as a closed `b` in rate mode
+/// judges them. Both are `0` in the other states and when `window_ns` is `0`.
+///
+/// The window is kept as two halves, and the older one counts in proportion to how much of
+/// it the sliding window still covers, so the counts are an estimate.
+pub fn Breaker.window_at(b: Breaker, now_ns: u64) -> Window {
+    let window_ns = b.config.window_ns
+    let word = b.word.load(std.sync.Ordering.Acquire)
+    if window_ns == 0 || word >> 62 != TAG_CLOSED {
+        return Window { failures: 0, calls: 0 }
+    }
+    let stamp = window_stamp(epoch_of(word), now_ns / window_ns)
+    let current = b.window.load(std.sync.Ordering.Acquire)
+    let before = b.window_before.load(std.sync.Ordering.Acquire)
+    if (current >> 40) == stamp {
+        return window_sum(current, before, now_ns % window_ns, window_ns)
+    }
+    // Nothing has been reported in this window yet, so the newest one stored is the
+    // previous window, if it is recent enough to count at all.
+    window_sum(window_word(stamp, 0, 0), current, now_ns % window_ns, window_ns)
+}
+
+/// [[Breaker.window_at]] at the current `std.sys.Clock` time.
+pub fn Breaker.window(b: Breaker) -> Window needs { std.sys.Clock } {
+    b.window_at(std.sys.Clock.now())
+}
+
+/// Reports a change of state once: `.Some` when `b` is in a different state than at the last
+/// report, and `.None` otherwise. Of several callers that ask at once, one gets the change.
+///
+/// Changes that happened between two reports are folded into one, so a breaker that opened
+/// and closed again since the last report gives `.None`.
+pub fn Breaker.take_change(b: Breaker) -> Option<Change> {
+    loop (seen: u64 = b.reported.load(std.sync.Ordering.Acquire)) {
+        let word = b.word.load(std.sync.Ordering.Acquire)
+        let epoch = epoch_of(word)
+        if (seen >> 2) == epoch {
+            break .None
+        }
+        let code = report_code(word)
+        let (actual, won) = b.reported.compare_exchange(
+            seen,
+            (epoch << 2) | code,
+            std.sync.Ordering.AcqRel,
+            std.sync.Ordering.Acquire,
+        )
+        if !won {
+            continue(actual)
+        }
+        if (seen & 3) == code {
+            break .None
+        }
+        break .Some(Change { from: report_state(seen & 3), to: report_state(code) })
+    }
+}
+
+/// Runs `hook` with the change [[Breaker.take_change]] reports, if there is one. Call it
+/// after the calls that can change the state, or from a task that watches the breaker.
+pub fn Breaker.on_change(b: Breaker, hook: Change -> ()) {
+    if b.take_change() is .Some(change) {
+        hook(change)
     }
 }
 
@@ -242,11 +527,14 @@ pub fn Breaker.retry_after(b: Breaker) -> u64 needs { std.sys.Clock } {
 /// until `cooldown_ns` has passed since the breaker opened; the first call after that turns
 /// the breaker half-open and becomes its first probe. Half-open, it admits the call as a
 /// probe while fewer than `probes` are running, and fails with [[Rejected]] otherwise.
+///
+/// With `probe_timeout_ns` set, a half-open breaker whose slots have all been taken for that
+/// long reopens here: the probes count as failed and the cooldown starts at `now_ns`.
 pub fn Breaker.acquire_at(b: Breaker, now_ns: u64) -> Permit fails { Rejected } {
     loop (cur: u64 = b.word.load(std.sync.Ordering.Acquire)) {
         let epoch = epoch_of(cur)
         match phase_of(cur) {
-            Phase.Closed { .. } => { break Permit { epoch, probe: false } },
+            Phase.Closed { .. } => { break Permit { epoch, probe: false, started_ns: now_ns } },
             Phase.Opening => {
                 fail Rejected { state: State.Open, retry_after_ns: b.config.cooldown_ns }
             },
@@ -262,29 +550,51 @@ pub fn Breaker.acquire_at(b: Breaker, now_ns: u64) -> Permit fails { Rejected } 
                     fail Rejected { state: State.Open, retry_after_ns: ready_at - now_ns }
                 }
                 let probing = next_epoch(epoch)
+                // Stored before the swap, so whoever sees the slot taken sees a time that
+                // is no older than the probe that took it.
+                b.probed_at_ns.store(now_ns, std.sync.Ordering.Release)
                 let (actual, won) = b.word.compare_exchange(
                     cur,
-                    half_open_word(probing, 1, 0),
+                    half_open_word(cur, probing, 1, 0),
                     std.sync.Ordering.AcqRel,
                     std.sync.Ordering.Acquire,
                 )
                 if won {
-                    break Permit { epoch: probing, probe: true }
+                    break Permit { epoch: probing, probe: true, started_ns: now_ns }
                 }
                 continue(actual)
             },
             Phase.HalfOpen { in_flight, successes } => {
                 if in_flight >= b.config.probes {
-                    fail Rejected { state: State.HalfOpen, retry_after_ns: 0 }
+                    let timeout_ns = b.config.probe_timeout_ns
+                    if timeout_ns == 0 {
+                        fail Rejected { state: State.HalfOpen, retry_after_ns: 0 }
+                    }
+                    let probed = b.probed_at_ns.load(std.sync.Ordering.Acquire)
+                    let seen = b.word.load(std.sync.Ordering.Acquire)
+                    if seen != cur {
+                        continue(seen)
+                    }
+                    if now_ns < std.u64.saturating_add(probed, timeout_ns) {
+                        fail Rejected { state: State.HalfOpen, retry_after_ns: 0 }
+                    }
+                    // Every running probe is at least `timeout_ns` old. Their permits
+                    // belong to this epoch, so they are ignored if they ever report.
+                    let (actual, won) = open_from(b, cur, now_ns)
+                    if won {
+                        fail Rejected { state: State.Open, retry_after_ns: b.config.cooldown_ns }
+                    }
+                    continue(actual)
                 }
+                b.probed_at_ns.store(now_ns, std.sync.Ordering.Release)
                 let (actual, won) = b.word.compare_exchange(
                     cur,
-                    half_open_word(epoch, in_flight + 1, successes),
+                    half_open_word(cur, epoch, in_flight + 1, successes),
                     std.sync.Ordering.AcqRel,
                     std.sync.Ordering.Acquire,
                 )
                 if won {
-                    break Permit { epoch, probe: true }
+                    break Permit { epoch, probe: true, started_ns: now_ns }
                 }
                 continue(actual)
             },
@@ -293,35 +603,89 @@ pub fn Breaker.acquire_at(b: Breaker, now_ns: u64) -> Permit fails { Rejected } 
 }
 
 /// [[Breaker.acquire_at]] at the current `std.sys.Clock` time. A closed breaker admits the
-/// call without reading the clock.
-@inline
+/// call without reading the clock, unless `slow_call_ns` needs the time the call started.
+@inline(always)
 pub fn Breaker.acquire(b: Breaker) -> Permit needs { std.sys.Clock } fails { Rejected } {
     let cur = b.word.load(std.sync.Ordering.Acquire)
-    if cur >> 62 == TAG_CLOSED {
-        return Permit { epoch: epoch_of(cur), probe: false }
+    // Closed and not timed: the top three bits are clear.
+    if cur >> 61 == 0 {
+        return Permit { epoch: epoch_of(cur), probe: false, started_ns: 0 }
+    }
+    if cur >> 62 == TAG_CLOSED && b.config.slow_call_ns == 0 {
+        return Permit { epoch: epoch_of(cur), probe: false, started_ns: 0 }
     }
     b.acquire_at(std.sys.Clock.now())?
 }
 
-/// Reports that the call behind `p` succeeded.
+/// Reports that the call behind `p` succeeded at `now_ns`.
 ///
-/// Closed, it clears the run of failures. Half-open, it frees the probe's slot and counts
-/// towards `success_threshold`, closing the breaker when that is reached. A permit from an
-/// earlier epoch changes nothing.
-@inline
-pub fn Breaker.record_success(b: Breaker, move p: Permit) {
+/// Closed, it clears the run of failures, or in rate mode adds a call to the window.
+/// Half-open, it frees the probe's slot and counts towards `success_threshold`, closing the
+/// breaker when that is reached. A permit from an earlier epoch changes nothing.
+///
+/// With `slow_call_ns` set, a call that took at least that long since it was admitted is
+/// reported with [[Breaker.record_failure_at]] instead.
+@inline(always)
+pub fn Breaker.record_success_at(b: Breaker, move p: Permit, now_ns: u64) {
+    let cur = b.word.load(std.sync.Ordering.Acquire)
+    if cur & TIMED_BIT != 0 {
+        record_timed_success(b, move p, now_ns)
+        return
+    }
     let Permit { epoch, .. } = move p
-    loop (cur: u64 = b.word.load(std.sync.Ordering.Acquire)) {
+    record_plain_success(b, epoch, cur)
+}
+
+/// [[Breaker.record_success_at]] at the current `std.sys.Clock` time. The clock is read only
+/// when `slow_call_ns` or `window_ns` is set.
+@inline(always)
+pub fn Breaker.record_success(b: Breaker, move p: Permit) needs { std.sys.Clock } {
+    let cur = b.word.load(std.sync.Ordering.Acquire)
+    if cur & TIMED_BIT != 0 {
+        record_timed_success(b, move p, std.sys.Clock.now())
+        return
+    }
+    let Permit { epoch, .. } = move p
+    record_plain_success(b, epoch, cur)
+}
+
+/// A success that has to look at the time: it may be slow, or belong in the window.
+@inline(never)
+priv fn record_timed_success(b: Breaker, move p: Permit, now_ns: u64) {
+    let slow_ns = b.config.slow_call_ns
+    if slow_ns != 0 && std.u64.saturating_sub(now_ns, p.started_ns) >= slow_ns {
+        b.record_failure_at(move p, now_ns)
+        return
+    }
+    let Permit { epoch, .. } = move p
+    if b.config.window_ns != 0 {
+        let cur = b.word.load(std.sync.Ordering.Acquire)
+        if epoch_of(cur) != epoch {
+            return
+        }
+        if cur >> 62 == TAG_CLOSED {
+            let _ = window_record(b, epoch, now_ns, false)
+            return
+        }
+    }
+    record_plain_success(b, epoch, b.word.load(std.sync.Ordering.Acquire))
+}
+
+/// The success of an untimed call, or of a timed one that is neither slow nor counted in the
+/// window. `first` is the state word as the caller just loaded it.
+@inline(always)
+priv fn record_plain_success(b: Breaker, epoch: u64, first: u64) {
+    loop (cur: u64 = first) {
         if epoch_of(cur) != epoch {
             break
         }
         let next = match phase_of(cur) {
-            Phase.Closed { .. } => closed_word(epoch, 0),
+            Phase.Closed { .. } => closed_word(cur, epoch, 0),
             Phase.HalfOpen { in_flight, successes } => {
                 if successes + 1 >= b.config.success_threshold {
-                    closed_word(next_epoch(epoch), 0)
+                    closed_word(cur, next_epoch(epoch), 0)
                 } else {
-                    half_open_word(epoch, std.u64.saturating_sub(in_flight, 1), successes + 1)
+                    half_open_word(cur, epoch, std.u64.saturating_sub(in_flight, 1), successes + 1)
                 }
             },
             Phase.Opening => cur,
@@ -346,10 +710,26 @@ pub fn Breaker.record_success(b: Breaker, move p: Permit) {
 /// Reports that the call behind `p` failed at `now_ns`.
 ///
 /// Closed, it extends the run of failures and opens the breaker once the run reaches
-/// `failure_threshold`. Half-open, it reopens the breaker. Either way the cooldown starts at
-/// `now_ns`. A permit from an earlier epoch changes nothing.
+/// `failure_threshold`; in rate mode it adds a failed call to the window and opens the
+/// breaker once the window holds `min_calls` and `failure_rate` percent of them failed.
+/// Half-open, it reopens the breaker. Either way the cooldown starts at `now_ns`. A permit
+/// from an earlier epoch changes nothing.
 pub fn Breaker.record_failure_at(b: Breaker, move p: Permit, now_ns: u64) {
     let Permit { epoch, .. } = move p
+    if b.config.window_ns != 0 {
+        let cur = b.word.load(std.sync.Ordering.Acquire)
+        if epoch_of(cur) != epoch {
+            return
+        }
+        if cur >> 62 == TAG_CLOSED {
+            // A closed word never changes in rate mode, so losing this swap means another
+            // thread changed the state first.
+            if window_record(b, epoch, now_ns, true) {
+                let _ = open_from(b, cur, now_ns)
+            }
+            return
+        }
+    }
     loop (cur: u64 = b.word.load(std.sync.Ordering.Acquire)) {
         if epoch_of(cur) != epoch {
             break
@@ -359,7 +739,7 @@ pub fn Breaker.record_failure_at(b: Breaker, move p: Permit, now_ns: u64) {
                 if failures + 1 < b.config.failure_threshold {
                     let (actual, won) = b.word.compare_exchange(
                         cur,
-                        closed_word(epoch, failures + 1),
+                        closed_word(cur, epoch, failures + 1),
                         std.sync.Ordering.AcqRel,
                         std.sync.Ordering.Acquire,
                     )
@@ -402,7 +782,7 @@ pub fn Breaker.cancel(b: Breaker, move p: Permit) {
         }
         let next = match phase_of(cur) {
             Phase.HalfOpen { in_flight, successes } => {
-                half_open_word(epoch, std.u64.saturating_sub(in_flight, 1), successes)
+                half_open_word(cur, epoch, std.u64.saturating_sub(in_flight, 1), successes)
             },
             Phase.Closed { .. } => cur,
             Phase.Opening => cur,
@@ -464,7 +844,7 @@ pub fn Breaker.reset(b: Breaker) {
         }
         let (actual, won) = b.word.compare_exchange(
             cur,
-            closed_word(next_epoch(epoch_of(cur)), 0),
+            closed_word(cur, next_epoch(epoch_of(cur)), 0),
             std.sync.Ordering.AcqRel,
             std.sync.Ordering.Acquire,
         )
@@ -477,7 +857,7 @@ pub fn Breaker.reset(b: Breaker) {
 
 /// Runs `op` under `b`: `.Ok` counts as a success and `.Err` as a failure. Fails with
 /// [[Rejected]], without running `op`, when the breaker doesn't admit the call.
-@inline
+@inline(always)
 pub fn Breaker.call<T, E>(
     b: Breaker,
     op: () -> Result<T, E>,
@@ -495,7 +875,7 @@ pub fn Breaker.call<T, E>(
 /// Like [[Breaker.call]], but an `.Err(e)` counts as a failure only when `trips(e)`. Other
 /// errors, such as a request the caller got wrong, are handed back with [[Breaker.cancel]]
 /// and leave the breaker's counts alone.
-@inline
+@inline(always)
 pub fn Breaker.call_if<T, E>(
     b: Breaker,
     op: () -> Result<T, E>,

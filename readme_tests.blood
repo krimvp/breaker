@@ -66,6 +66,41 @@ test "README: explicit timestamps" {
 
     let probe = b.acquire_at(6_200)?
     assert probe.is_probe()
-    b.record_success(move probe)
+    b.record_success_at(move probe, 6_300)
     assert b.state() == breaker.State.Closed
+}
+
+test "README: open on a failure rate" {
+    let b = breaker.Breaker.new(window_ns: 10_000_000_000, failure_rate: 50, min_calls: 20)?
+    for i in 0..20u64 {
+        let permit = b.acquire_at(i)?
+        if i % 2 == 0 {
+            b.record_success_at(move permit, i)
+        } else {
+            b.record_failure_at(move permit, i)
+        }
+    }
+    assert b.state() == breaker.State.Open
+}
+
+test "README: slow calls and probes that hang" {
+    let b = breaker.Breaker.new(failure_threshold: 1, slow_call_ns: 2_000_000_000, probe_timeout_ns: 5_000_000_000)?
+    let permit = b.acquire_at(0)?
+    b.record_success_at(move permit, 2_000_000_000)
+    assert b.state() == breaker.State.Open
+}
+
+test "README: react to a change of state" {
+    provide { std.sys.Clock.Test } {
+        let b = breaker.Breaker.new(failure_threshold: 1)?
+        let seen = std.sync.Atomic.new<u64>(0)
+        let reply = try b.call() { fetch(500) }
+        b.on_change() { change =>
+            if change.from == breaker.State.Closed && change.to == breaker.State.Open {
+                seen.store(1, std.sync.Ordering.Release)
+            }
+        }
+        assert reply == .Ok(.Err(HttpError { status: 500 }))
+        assert seen.load(std.sync.Ordering.Acquire) == 1
+    }
 }

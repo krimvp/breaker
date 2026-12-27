@@ -19,6 +19,8 @@ WORKLOADS = [
     ("open", "1", "open, rejecting", "1 thread"),
     ("closed", "8", "closed", "8 threads"),
     ("flaky", "8", "1 in 10 fails", "8 threads"),
+    ("rate", "1", "rate mode", "1 thread"),
+    ("rate", "8", "rate mode", "8 threads"),
 ]
 RIVALS = [
     ("failsafe", "failsafe", "failsafe 1.3 (Rust)"),
@@ -83,6 +85,8 @@ def chart(micro):
         out.append('        <span class="h">time per call</span><span class="h ours">breaker</span>'
                    f'<span class="h"></span><span class="h n">breaker</span><span class="h n">{tab}</span>')
         for work, threads, label, where in WORKLOADS:
+            if (key, work, threads) not in micro:
+                continue
             ours, rival = micro[("breaker", work, threads)], micro[(key, work, threads)]
             top = max(ours, rival)
             text, cls = ratio(ours, rival)
@@ -130,7 +134,7 @@ def markdown(micro, medians):
     head = ["Workload", "Threads", "breaker (Blood)", "Rust port", "Blood mutex", "failsafe", "gobreaker"]
     lines = ["| " + " | ".join(head) + " |", "|---|---|" + "---:|" * len(impls)]
     for work, threads, label, _ in WORKLOADS:
-        cells = [ns(micro[(i, work, threads)]) for i in impls]
+        cells = [ns(micro[(i, work, threads)]) if (i, work, threads) in micro else "n/a" for i in impls]
         lines.append(f"| {label.capitalize()} | {threads} | " + " | ".join(cells) + " |")
     lines += ["", "| Outage scenario | Language | Calls served / s | Failed calls per outage |", "|---|---|---:|---:|"]
     for key, name, lang, _ in OUTAGE_ROWS:
@@ -141,7 +145,7 @@ def markdown(micro, medians):
 
 def readme(micro, medians):
     impls = ["breaker", "failsafe", "gobreaker"]
-    rows = [("closed", "1"), ("open", "1"), ("closed", "8")]
+    rows = [("closed", "1"), ("open", "1"), ("closed", "8"), ("rate", "1"), ("rate", "8")]
     labels = {(w, t): f"{label.capitalize()}, {where}" for w, t, label, where in WORKLOADS}
     lines = ["| Time per guarded call | breaker | failsafe (Rust) | gobreaker (Go) |", "|---|---:|---:|---:|"]
     for work, threads in rows:
