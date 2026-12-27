@@ -162,15 +162,15 @@ A permit from before a state change is ignored when it reports, so a slow call c
 <!-- bench:readme:begin -->
 | Time per guarded call | breaker | failsafe (Rust) | gobreaker (Go) |
 |---|---:|---:|---:|
-| Closed, 1 thread | 1.86 ns | 20.7 ns | 157 ns |
-| Open, rejecting, 1 thread | 19.0 ns | 35.5 ns | 85.8 ns |
-| Closed, 8 threads | 0.26 ns | 52.0 ns | 438 ns |
-| Rate mode, 1 thread | 25.1 ns | 121 ns | 161 ns |
-| Rate mode, 8 threads | 87.7 ns | 254 ns | 444 ns |
+| Closed, 1 thread | 1.87 ns | 20.7 ns | 158 ns |
+| Open, rejecting, 1 thread | 19.0 ns | 35.5 ns | 86.2 ns |
+| Closed, 8 threads | 0.26 ns | 49.3 ns | 436 ns |
+| Rate mode, 1 thread | 25.0 ns | 121 ns | 161 ns |
+| Rate mode, 8 threads | 80.7 ns | 247 ns | 443 ns |
 
-Apple M1 Pro, medians of 15 runs. The same design ported to Rust takes 1.67 ns on the closed path, so the gap is the design and not the language.
+Apple M1 Pro, medians of 10 runs. The 8-thread numbers move between runs, some by 2× or more. The same design ported to Rust takes 1.67 ns on the closed path, so the gap is the design and not the language.
 
-With 8 threads sharing one breaker through 20 short outages, breaker serves 14.2 M calls a second, failsafe 1.8 M and gobreaker 1.0 M.
+With 8 threads sharing one breaker through 20 short outages, breaker serves 13.8 M calls a second, failsafe 1.8 M and gobreaker 0.9 M.
 <!-- bench:readme:end -->
 
 Method, all workloads and caveats are in [bench/README.md](bench/README.md).

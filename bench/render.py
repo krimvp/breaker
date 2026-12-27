@@ -44,15 +44,26 @@ OUTAGE_ROWS = [
 
 
 def load():
-    micro, outage = {}, collections.defaultdict(list)
+    """Returns, over all runs: the median time per workload, its lowest and highest run, the
+    median outage counts, and the number of runs."""
+    times_by_run = collections.defaultdict(list)
+    outage = collections.defaultdict(lambda: collections.defaultdict(list))
+    runs = set()
     for line in (HERE / "results" / "raw.tsv").read_text().splitlines():
-        f = line.split("\t")
+        run, *f = line.split("\t")
+        runs.add(run)
         if f[1] == "outage":
-            outage[f[0]].append(tuple(int(x) for x in f[3:6]))
+            outage[f[0]][run].append(tuple(int(x) for x in f[3:6]))
         else:
-            micro[(f[0], f[1], f[2])] = float(f[3])
-    medians = {k: tuple(statistics.median(col) for col in zip(*v)) for k, v in outage.items()}
-    return micro, medians
+            times_by_run[(f[0], f[1], f[2])].append(float(f[3]))
+    micro = {k: statistics.median(v) for k, v in times_by_run.items()}
+    spread = {k: (min(v), max(v)) for k, v in times_by_run.items()}
+    # Each run's outage result is the median of its own repeats.
+    medians = {}
+    for impl, by_run in outage.items():
+        per_run = [tuple(statistics.median(col) for col in zip(*v)) for v in by_run.values()]
+        medians[impl] = tuple(statistics.median(col) for col in zip(*per_run))
+    return micro, spread, medians, len(runs)
 
 
 def ns(x):
@@ -75,7 +86,7 @@ def millions(x):
     return f"{x / 1e6:.1f} M"
 
 
-def chart(micro):
+def chart(micro, runs):
     out = ['  <div class="wide tabs">']
     for i, (key, _, _) in enumerate(RIVALS):
         out.append(f'    <input type="radio" name="rival" id="rival-{key}"{" checked" if i == 0 else ""}>')
@@ -104,7 +115,8 @@ def chart(micro):
                 f'<span class="n rival" data-who="{tab}">{ns(rival)}</span>')
         out.append("      </div>")
         out.append(f'      <p class="legend"><span><i class="ours"></i>breaker</span><span><i class="rival"></i>{full}</span>'
-                   "<span>median of 15 runs. bars are scaled within each row. shorter is better.</span></p>")
+                   f"<span>median of {runs} runs. bars are scaled within each row. shorter is better. "
+                   "8-thread numbers move between runs, some by 2× or more.</span></p>")
         out.append("    </section>")
     out.append("  </div>")
     return "\n".join(out)
@@ -147,7 +159,7 @@ def markdown(micro, medians):
     return "\n".join(lines)
 
 
-def readme(micro, medians):
+def readme(micro, medians, runs):
     impls = ["breaker", "failsafe", "gobreaker"]
     rows = [("closed", "1"), ("open", "1"), ("closed", "8"), ("rate", "1"), ("rate", "8")]
     labels = {(w, t): f"{label.capitalize()}, {where}" for w, t, label, where in WORKLOADS}
@@ -156,12 +168,29 @@ def readme(micro, medians):
         cells = [ns(micro[(i, work, threads)]) for i in impls]
         lines.append(f"| {labels[(work, threads)]} | " + " | ".join(cells) + " |")
     served = [millions(medians[i][0] / OUTAGE_SECONDS) for i in impls]
-    lines += ["", f"Apple M1 Pro, medians of 15 runs. The same design ported to Rust takes "
+    lines += ["", f"Apple M1 Pro, medians of {runs} runs. The 8-thread numbers move between runs, some by 2× or more. "
+              f"The same design ported to Rust takes "
               f"{ns(micro[('rust-port', 'closed', '1')])} on the closed path, so the gap is the design and not the language.",
               "", f"With 8 threads sharing one breaker through 20 short outages, breaker serves {served[0]} calls a second, "
               f"failsafe {served[1]} and gobreaker {served[2]}."]
     return "\n".join(lines)
 
+
+def spread_markdown(micro, spread):
+    """How far each number moved between runs, for breaker and the two libraries."""
+    impls = [("breaker", "breaker"), ("failsafe", "failsafe"), ("gobreaker", "gobreaker")]
+    lines = ["| Workload | Threads | " + " | ".join(f"{name}, lowest to highest run" for _, name in impls) + " |",
+             "|---|---|" + "---:|" * len(impls)]
+    for work, threads, label, _ in WORKLOADS:
+        cells = []
+        for key, _ in impls:
+            if (key, work, threads) not in spread:
+                cells.append("n/a")
+                continue
+            low, high = spread[(key, work, threads)]
+            cells.append(f"{ns(low).removesuffix(' ns')} to {ns(high)} ({high / low:.2f}×)")
+        lines.append(f"| {label.capitalize()} | {threads} | " + " | ".join(cells) + " |")
+    return "\n".join(lines)
 
 def fill(path, blocks):
     text = path.read_text()
@@ -174,11 +203,11 @@ def fill(path, blocks):
 
 
 def main():
-    micro, medians = load()
+    micro, spread, medians, runs = load()
     fill(HERE.parent / "docs" / "index.html",
-         {"lead": lead(micro), "chart": chart(micro), "outage": outage_html(medians)})
-    fill(HERE / "README.md", {"tables": markdown(micro, medians)})
-    fill(HERE.parent / "README.md", {"readme": readme(micro, medians)})
+         {"lead": lead(micro), "chart": chart(micro, runs), "outage": outage_html(medians)})
+    fill(HERE / "README.md", {"tables": markdown(micro, medians), "spread": spread_markdown(micro, spread)})
+    fill(HERE.parent / "README.md", {"readme": readme(micro, medians, runs)})
 
 
 if __name__ == "__main__":

@@ -17,30 +17,52 @@ Apple M1 Pro (10 cores), macOS 26.6, on 2026-12-27. Blood 0.0.25, Rust 1.93.0, G
 <!-- bench:tables:begin -->
 | Workload | Threads | breaker (Blood) | Rust port | Blood mutex | failsafe | gobreaker |
 |---|---|---:|---:|---:|---:|---:|
-| Closed | 1 | 1.86 ns | 1.67 ns | 26.7 ns | 20.7 ns | 157 ns |
-| 1 in 10 fails | 1 | 4.42 ns | 6.59 ns | 26.6 ns | 20.7 ns | 159 ns |
-| Open, rejecting | 1 | 19.0 ns | 30.0 ns | 31.4 ns | 35.5 ns | 85.8 ns |
-| Closed | 8 | 0.26 ns | 0.23 ns | 118 ns | 52.0 ns | 438 ns |
-| 1 in 10 fails | 8 | 30.9 ns | 31.1 ns | 118 ns | 51.0 ns | 443 ns |
-| Open, rejecting | 8 | 55.7 ns | 4.01 ns | 128 ns | 79.1 ns | 211 ns |
-| Rate mode | 1 | 25.1 ns | n/a | n/a | 121 ns | 161 ns |
-| Rate mode | 8 | 87.7 ns | n/a | n/a | 254 ns | 444 ns |
+| Closed | 1 | 1.87 ns | 1.67 ns | 26.1 ns | 20.7 ns | 158 ns |
+| 1 in 10 fails | 1 | 4.42 ns | 6.60 ns | 26.1 ns | 20.7 ns | 159 ns |
+| Open, rejecting | 1 | 19.0 ns | 30.0 ns | 31.5 ns | 35.5 ns | 86.2 ns |
+| Closed | 8 | 0.26 ns | 0.30 ns | 134 ns | 49.3 ns | 436 ns |
+| 1 in 10 fails | 8 | 29.4 ns | 40.3 ns | 137 ns | 50.7 ns | 438 ns |
+| Open, rejecting | 8 | 65.0 ns | 4.14 ns | 126 ns | 77.1 ns | 214 ns |
+| Rate mode | 1 | 25.0 ns | n/a | n/a | 121 ns | 161 ns |
+| Rate mode | 8 | 80.7 ns | n/a | n/a | 247 ns | 443 ns |
 | Window of calls | 1 | 10.4 ns | n/a | n/a | n/a | n/a |
-| Window of calls | 8 | 94.7 ns | n/a | n/a | n/a | n/a |
+| Window of calls | 8 | 88.5 ns | n/a | n/a | n/a | n/a |
 | Closed, watched | 1 | 4.61 ns | n/a | n/a | n/a | n/a |
 
 | Outage scenario | Language | Calls served / s | Failed calls per outage |
 |---|---|---:|---:|
-| breaker | Blood | 14.2 M | 31 |
-| rust port | Rust | 13.7 M | 31 |
-| failsafe | Rust | 1.8 M | 52 |
-| gobreaker | Go | 1.0 M | 27 |
-| no breaker | Blood | 14.2 M | 353,818 |
-| no breaker | Rust | 13.8 M | 344,426 |
-| no breaker | Go | 12.1 M | 303,340 |
+| breaker | Blood | 13.8 M | 31 |
+| rust port | Rust | 13.3 M | 31 |
+| failsafe | Rust | 1.8 M | 50 |
+| gobreaker | Go | 0.9 M | 27 |
+| no breaker | Blood | 13.9 M | 346,697 |
+| no breaker | Rust | 13.3 M | 333,063 |
+| no breaker | Go | 12.0 M | 297,211 |
 <!-- bench:tables:end -->
 
-The first table is the median time per guarded call. The second is the median of five 2-second runs.
+The first table is the time per guarded call, the second the outage scenario. Every number is the median of 10 full runs of all three programs, one after another.
+
+## How much they move
+
+<!-- bench:spread:begin -->
+| Workload | Threads | breaker, lowest to highest run | failsafe, lowest to highest run | gobreaker, lowest to highest run |
+|---|---|---:|---:|---:|
+| Closed | 1 | 1.85 to 1.98 ns (1.07×) | 20.6 to 35.9 ns (1.74×) | 157 to 173 ns (1.11×) |
+| 1 in 10 fails | 1 | 4.40 to 4.48 ns (1.02×) | 20.6 to 35.1 ns (1.70×) | 158 to 168 ns (1.07×) |
+| Open, rejecting | 1 | 18.9 to 19.2 ns (1.01×) | 35.3 to 54.6 ns (1.55×) | 85.6 to 89.7 ns (1.05×) |
+| Closed | 8 | 0.24 to 0.47 ns (1.96×) | 32.2 to 52.3 ns (1.62×) | 371 to 442 ns (1.19×) |
+| 1 in 10 fails | 8 | 20.0 to 31.1 ns (1.55×) | 33.4 to 52.6 ns (1.57×) | 398 to 441 ns (1.11×) |
+| Open, rejecting | 8 | 63.4 to 82.0 ns (1.29×) | 57.7 to 79.4 ns (1.38×) | 193 to 215 ns (1.12×) |
+| Rate mode | 1 | 24.9 to 26.5 ns (1.06×) | 120 to 126 ns (1.05×) | 161 to 169 ns (1.05×) |
+| Rate mode | 8 | 60.7 to 86.2 ns (1.42×) | 179 to 255 ns (1.43×) | 439 to 445 ns (1.01×) |
+| Window of calls | 1 | 10.3 to 10.9 ns (1.05×) | n/a | n/a |
+| Window of calls | 8 | 44.0 to 97.4 ns (2.21×) | n/a | n/a |
+| Closed, watched | 1 | 4.60 to 4.67 ns (1.02×) | n/a | n/a |
+<!-- bench:spread:end -->
+
+- **One thread: steady.** `breaker` stayed within 7% on every workload across the ten runs. The others were as steady except in a disturbed run, where failsafe read up to 1.7× and the Rust port up to 2× slower.
+- **Eight threads: not steady.** The numbers move by 1.3× to 2.2× between runs for `breaker`, and by up to 5× for the Rust port's closed path. Sharing one cache line between eight threads depends on which cores the threads land on and on what else the machine is doing.
+- **The machine was not idle.** Other programs were running during about half of the runs. In three of them the outage scenario's Blood baseline with no breaker fell by a quarter or more. No run is left out: the median of ten carries them.
 
 ## Workloads
 
@@ -55,7 +77,7 @@ Every breaker opens after 5 failures in a row.
 - **8 threads**: eight threads share one breaker. The time is wall time divided by all calls.
 - **Outage scenario**: eight threads share one breaker with a 1 ms cooldown for 2 seconds. Each call reads the clock and hashes 256 bytes (FNV-1a). The dependency is down for the last 20 ms of every 100 ms, which makes 20 outages. A call that reaches it then is a failed call.
 
-Each single-thread number is the median of 15 samples of 5 million calls, after a warm-up. Each 8-thread number is the median of 15 samples of 1 million calls per thread.
+Within one run, each single-thread number is the median of 15 samples of 5 million calls, after a warm-up, each 8-thread number is the median of 15 samples of 1 million calls per thread, and the outage scenario is the median of five 2-second repeats. The tables show the median of 10 such runs.
 
 ## Reading them
 
@@ -66,7 +88,7 @@ Each single-thread number is the median of 15 samples of 5 million calls, after 
 - **A window of calls reads no clock**, so one thread pays less for it than for a window of time. Every call still adds to one shared counter.
 - **A watcher costs two more atomic loads per call**, to see whether the state changed.
 - **These are nanoseconds.** Behind a network call that takes a millisecond, no breaker here is measurable. The difference shows when calls are short and many threads share one breaker, as in the outage scenario.
-- **Contended numbers are noisy.** The 8-thread results for the mutex-based breakers moved by up to 2× between runs, `breaker`'s closed path at 8 threads moved between 0.25 and 0.5 ns, its window of calls between 33 and 99 ns, and the Rust port's flaky workload at 8 threads between 15 and 31 ns. Read the large ratios there as orders of magnitude.
+- **Contended numbers are noisy.** See the table above, and read the large ratios at 8 threads as orders of magnitude.
 - Rust is built with `overflow-checks = true`, because Blood keeps overflow checks in release builds.
 
 ## Run them
@@ -79,4 +101,4 @@ Each single-thread number is the median of 15 samples of 5 million calls, after 
 python3 render.py
 ```
 
-`run.sh` needs `blood`, `cargo` and `go`, and writes [results/raw.tsv](results/raw.tsv). `render.py` copies the numbers into this file, the top-level README and the landing page.
+`run.sh` needs `blood`, `cargo` and `go`, takes about 75 minutes for its 10 runs (`RUNS=1 ./run.sh` for a quick one), and writes [results/raw.tsv](results/raw.tsv). `render.py` copies the numbers into this file, the top-level README and the landing page.

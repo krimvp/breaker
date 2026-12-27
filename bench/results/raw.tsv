@@ -1,74 +1,740 @@
-breaker	closed	1	1.863
-breaker	flaky	1	4.423
-breaker	open	1	18.955
-breaker	closed	8	0.260
-breaker	flaky	8	30.929
-breaker	open	8	55.749
-breaker	rate	1	25.073
-breaker	rate	8	87.665
-breaker	calls	1	10.364
-breaker	calls	8	94.692
-breaker	watched	1	4.610
-locked	closed	1	26.680
-locked	flaky	1	26.602
-locked	open	1	31.421
-locked	closed	8	117.905
-locked	flaky	8	117.966
-locked	open	8	127.979
-breaker	outage	8	29023621	618	5254292
-blood-none	outage	8	28422433	7076369	0
-breaker	outage	8	28453630	623	5239685
-blood-none	outage	8	28784674	7231110	0
-breaker	outage	8	28781098	609	5155976
-blood-none	outage	8	28330293	7135536	0
-breaker	outage	8	28256715	614	5306038
-blood-none	outage	8	27763958	6954110	0
-breaker	outage	8	27052625	611	5264388
-blood-none	outage	8	28178627	6979586	0
-rust-port	closed	1	1.668
-rust-port	flaky	1	6.588
-rust-port	open	1	29.958
-rust-port	closed	8	0.227
-rust-port	flaky	8	31.079
-rust-port	open	8	4.006
-failsafe	closed	1	20.691
-failsafe	flaky	1	20.699
-failsafe	open	1	35.454
-failsafe	closed	8	51.984
-failsafe	flaky	8	50.969
-failsafe	open	8	79.077
-failsafe	rate	1	121.128
-failsafe	rate	8	253.938
-rust-port	outage	8	27738384	614	51878696
-failsafe	outage	8	3556449	1046	2336817
-rust-none	outage	8	26595207	6492073	0
-rust-port	outage	8	25149275	614	46825971
-failsafe	outage	8	3531406	1039	2430846
-rust-none	outage	8	27555110	6888523	0
-rust-port	outage	8	27730689	621	51992754
-failsafe	outage	8	3586435	1040	2400676
-rust-none	outage	8	27752010	6962720	0
-rust-port	outage	8	27399803	611	51086985
-failsafe	outage	8	3485297	1018	2333227
-rust-none	outage	8	27723859	6989405	0
-rust-port	outage	8	24964533	607	47328164
-failsafe	outage	8	3690998	1092	2448501
-rust-none	outage	8	26795726	6771279	0
-gobreaker	closed	1	157.268
-gobreaker	flaky	1	158.636
-gobreaker	open	1	85.811
-gobreaker	closed	8	438.252
-gobreaker	flaky	8	442.768
-gobreaker	open	8	211.379
-gobreaker	rate	1	161.446
-gobreaker	rate	8	444.457
-gobreaker	outage	8	1904660	553	1412170
-go-none	outage	8	24658782	6157974	0
-gobreaker	outage	8	1931882	541	1408513
-go-none	outage	8	24268528	6136336	0
-gobreaker	outage	8	1905459	544	1411528
-go-none	outage	8	24326536	6066800	0
-gobreaker	outage	8	1905478	528	1406607
-go-none	outage	8	23891525	5964551	0
-gobreaker	outage	8	1908474	541	1413942
-go-none	outage	8	23554520	5973751	0
+1	breaker	closed	1	1.865
+1	breaker	flaky	1	4.414
+1	breaker	open	1	18.920
+1	breaker	closed	8	0.241
+1	breaker	flaky	8	30.433
+1	breaker	open	8	64.320
+1	breaker	rate	1	25.595
+1	breaker	rate	8	86.176
+1	breaker	calls	1	10.474
+1	breaker	calls	8	96.429
+1	breaker	watched	1	4.611
+1	locked	closed	1	26.086
+1	locked	flaky	1	26.140
+1	locked	open	1	31.531
+1	locked	closed	8	129.584
+1	locked	flaky	8	137.742
+1	locked	open	8	94.283
+1	breaker	outage	8	9327457	531	7251316
+1	blood-none	outage	8	12161464	2852792	0
+1	breaker	outage	8	10694161	542	7515101
+1	blood-none	outage	8	10520808	2829266	0
+1	breaker	outage	8	8187044	501	6479578
+1	blood-none	outage	8	12182777	2994234	0
+1	breaker	outage	8	9849181	499	6290667
+1	blood-none	outage	8	10404941	2785867	0
+1	breaker	outage	8	11265083	533	7392934
+1	blood-none	outage	8	8650806	1942416	0
+1	rust-port	closed	1	1.774
+1	rust-port	flaky	1	10.481
+1	rust-port	open	1	61.939
+1	rust-port	closed	8	1.174
+1	rust-port	flaky	8	15.402
+1	rust-port	open	8	10.218
+1	failsafe	closed	1	35.852
+1	failsafe	flaky	1	35.085
+1	failsafe	open	1	54.599
+1	failsafe	closed	8	32.215
+1	failsafe	flaky	8	33.387
+1	failsafe	open	8	63.136
+1	failsafe	rate	1	125.947
+1	failsafe	rate	8	179.083
+1	rust-port	outage	8	17835377	596	33937154
+1	failsafe	outage	8	4742250	700	3818276
+1	rust-none	outage	8	18839732	4718514	0
+1	rust-port	outage	8	15971701	584	29577534
+1	failsafe	outage	8	5428895	864	3655136
+1	rust-none	outage	8	22405791	5722922	0
+1	rust-port	outage	8	24416172	615	45237285
+1	failsafe	outage	8	4230325	851	3356159
+1	rust-none	outage	8	23266340	5866982	0
+1	rust-port	outage	8	23434449	600	43154458
+1	failsafe	outage	8	5059169	848	3588718
+1	rust-none	outage	8	22440085	5865453	0
+1	rust-port	outage	8	25261936	616	46304063
+1	failsafe	outage	8	4779173	886	3509859
+1	rust-none	outage	8	20006283	5244392	0
+1	gobreaker	closed	1	173.308
+1	gobreaker	flaky	1	168.408
+1	gobreaker	open	1	89.653
+1	gobreaker	closed	8	371.013
+1	gobreaker	flaky	8	402.816
+1	gobreaker	open	8	206.242
+1	gobreaker	rate	1	169.151
+1	gobreaker	rate	8	438.963
+1	gobreaker	outage	8	1839263	544	1375576
+1	go-none	outage	8	18274998	4643001	0
+1	gobreaker	outage	8	1785693	531	1361653
+1	go-none	outage	8	21981999	5468898	0
+1	gobreaker	outage	8	1800312	549	1378830
+1	go-none	outage	8	21504938	5358783	0
+1	gobreaker	outage	8	1823369	546	1376868
+1	go-none	outage	8	20951452	5405381	0
+1	gobreaker	outage	8	1803710	561	1374953
+1	go-none	outage	8	23157923	5823045	0
+2	breaker	closed	1	1.862
+2	breaker	flaky	1	4.467
+2	breaker	open	1	19.165
+2	breaker	closed	8	0.388
+2	breaker	flaky	8	20.029
+2	breaker	open	8	67.853
+2	breaker	rate	1	26.502
+2	breaker	rate	8	60.664
+2	breaker	calls	1	10.885
+2	breaker	calls	8	49.819
+2	breaker	watched	1	4.672
+2	locked	closed	1	26.824
+2	locked	flaky	1	26.719
+2	locked	open	1	31.854
+2	locked	closed	8	116.441
+2	locked	flaky	8	137.521
+2	locked	open	8	136.574
+2	breaker	outage	8	19164518	575	5927172
+2	blood-none	outage	8	19218073	4635030	0
+2	breaker	outage	8	22136768	581	5487174
+2	blood-none	outage	8	18705626	4711823	0
+2	breaker	outage	8	18034603	578	6264447
+2	blood-none	outage	8	20639676	5081326	0
+2	breaker	outage	8	19314896	567	5865563
+2	blood-none	outage	8	20041537	5091205	0
+2	breaker	outage	8	21409436	582	5565492
+2	blood-none	outage	8	22910608	5776154	0
+2	rust-port	closed	1	1.672
+2	rust-port	flaky	1	6.651
+2	rust-port	open	1	30.213
+2	rust-port	closed	8	0.452
+2	rust-port	flaky	8	38.161
+2	rust-port	open	8	4.963
+2	failsafe	closed	1	20.793
+2	failsafe	flaky	1	20.740
+2	failsafe	open	1	35.933
+2	failsafe	closed	8	42.960
+2	failsafe	flaky	8	38.686
+2	failsafe	open	8	57.662
+2	failsafe	rate	1	121.348
+2	failsafe	rate	8	210.452
+2	rust-port	outage	8	19233984	608	35327878
+2	failsafe	outage	8	5141330	936	3448325
+2	rust-none	outage	8	24121511	6076469	0
+2	rust-port	outage	8	20191239	580	35945704
+2	failsafe	outage	8	4578836	949	2890513
+2	rust-none	outage	8	24570916	6184349	0
+2	rust-port	outage	8	16416945	599	31537497
+2	failsafe	outage	8	4257789	980	2711048
+2	rust-none	outage	8	24265728	6134762	0
+2	rust-port	outage	8	22093251	610	41768635
+2	failsafe	outage	8	4172612	951	2716661
+2	rust-none	outage	8	22882971	5624408	0
+2	rust-port	outage	8	23606331	599	44357950
+2	failsafe	outage	8	3648858	1063	2373126
+2	rust-none	outage	8	26726687	6711195	0
+2	gobreaker	closed	1	158.327
+2	gobreaker	flaky	1	159.438
+2	gobreaker	open	1	86.146
+2	gobreaker	closed	8	440.755
+2	gobreaker	flaky	8	438.192
+2	gobreaker	open	8	214.283
+2	gobreaker	rate	1	161.389
+2	gobreaker	rate	8	443.692
+2	gobreaker	outage	8	1860984	525	1379983
+2	go-none	outage	8	19241122	4913441	0
+2	gobreaker	outage	8	1850225	555	1373460
+2	go-none	outage	8	24312336	6139582	0
+2	gobreaker	outage	8	1884448	541	1396172
+2	go-none	outage	8	22847584	5926553	0
+2	gobreaker	outage	8	1860978	544	1385202
+2	go-none	outage	8	21610567	5471243	0
+2	gobreaker	outage	8	1844400	530	1381955
+2	go-none	outage	8	23226238	5863926	0
+3	breaker	closed	1	1.866
+3	breaker	flaky	1	4.476
+3	breaker	open	1	19.150
+3	breaker	closed	8	0.426
+3	breaker	flaky	8	21.788
+3	breaker	open	8	81.989
+3	breaker	rate	1	25.080
+3	breaker	rate	8	73.258
+3	breaker	calls	1	10.364
+3	breaker	calls	8	85.065
+3	breaker	watched	1	4.597
+3	locked	closed	1	26.054
+3	locked	flaky	1	26.181
+3	locked	open	1	31.502
+3	locked	closed	8	125.368
+3	locked	flaky	8	123.484
+3	locked	open	8	129.537
+3	breaker	outage	8	25978738	612	5888301
+3	blood-none	outage	8	26678984	6673637	0
+3	breaker	outage	8	27316136	614	6140716
+3	blood-none	outage	8	27861678	6916651	0
+3	breaker	outage	8	27486705	620	6083273
+3	blood-none	outage	8	27501470	6862769	0
+3	breaker	outage	8	26437386	614	5675499
+3	blood-none	outage	8	28110050	7060041	0
+3	breaker	outage	8	27414699	614	6266489
+3	blood-none	outage	8	26432333	6677637	0
+3	rust-port	closed	1	1.661
+3	rust-port	flaky	1	6.597
+3	rust-port	open	1	30.001
+3	rust-port	closed	8	0.230
+3	rust-port	flaky	8	40.597
+3	rust-port	open	8	4.683
+3	failsafe	closed	1	20.789
+3	failsafe	flaky	1	20.717
+3	failsafe	open	1	35.493
+3	failsafe	closed	8	48.385
+3	failsafe	flaky	8	50.454
+3	failsafe	open	8	79.311
+3	failsafe	rate	1	122.161
+3	failsafe	rate	8	247.989
+3	rust-port	outage	8	26899505	617	49854492
+3	failsafe	outage	8	3731182	1068	2481534
+3	rust-none	outage	8	25817419	6500681	0
+3	rust-port	outage	8	24529300	633	45889099
+3	failsafe	outage	8	3903346	1027	2544764
+3	rust-none	outage	8	27257599	6775702	0
+3	rust-port	outage	8	26096397	610	48903413
+3	failsafe	outage	8	3540704	1040	2310927
+3	rust-none	outage	8	27782838	6996356	0
+3	rust-port	outage	8	26952926	611	50242927
+3	failsafe	outage	8	3713667	1004	2554638
+3	rust-none	outage	8	26824975	6749598	0
+3	rust-port	outage	8	27418990	615	50503362
+3	failsafe	outage	8	2883002	530	2455038
+3	rust-none	outage	8	16304366	3944387	0
+3	gobreaker	closed	1	161.069
+3	gobreaker	flaky	1	159.347
+3	gobreaker	open	1	86.450
+3	gobreaker	closed	8	435.193
+3	gobreaker	flaky	8	437.444
+3	gobreaker	open	8	214.598
+3	gobreaker	rate	1	162.377
+3	gobreaker	rate	8	440.481
+3	gobreaker	outage	8	1846487	561	1382630
+3	go-none	outage	8	21533683	5343702	0
+3	gobreaker	outage	8	1888609	544	1385698
+3	go-none	outage	8	23311493	5832969	0
+3	gobreaker	outage	8	1924677	532	1410530
+3	go-none	outage	8	18678386	4637347	0
+3	gobreaker	outage	8	1866614	523	1386873
+3	go-none	outage	8	23660572	5881107	0
+3	gobreaker	outage	8	1914373	550	1406833
+3	go-none	outage	8	23689567	5977421	0
+4	breaker	closed	1	1.872
+4	breaker	flaky	1	4.430
+4	breaker	open	1	19.000
+4	breaker	closed	8	0.258
+4	breaker	flaky	8	27.837
+4	breaker	open	8	65.758
+4	breaker	rate	1	25.064
+4	breaker	rate	8	81.712
+4	breaker	calls	1	10.428
+4	breaker	calls	8	91.919
+4	breaker	watched	1	4.638
+4	locked	closed	1	26.183
+4	locked	flaky	1	26.252
+4	locked	open	1	31.637
+4	locked	closed	8	138.228
+4	locked	flaky	8	136.416
+4	locked	open	8	119.146
+4	breaker	outage	8	11182104	544	6626619
+4	blood-none	outage	8	10868623	2574285	0
+4	breaker	outage	8	19195550	580	5989840
+4	blood-none	outage	8	22991043	5827698	0
+4	breaker	outage	8	17851334	578	6186123
+4	blood-none	outage	8	16054561	3621023	0
+4	breaker	outage	8	17130777	576	5837418
+4	blood-none	outage	8	22377080	5690789	0
+4	breaker	outage	8	24735824	604	5905767
+4	blood-none	outage	8	18488780	4419036	0
+4	rust-port	closed	1	1.678
+4	rust-port	flaky	1	7.040
+4	rust-port	open	1	48.839
+4	rust-port	closed	8	0.700
+4	rust-port	flaky	8	36.310
+4	rust-port	open	8	4.150
+4	failsafe	closed	1	20.696
+4	failsafe	flaky	1	20.744
+4	failsafe	open	1	35.493
+4	failsafe	closed	8	50.297
+4	failsafe	flaky	8	51.138
+4	failsafe	open	8	77.811
+4	failsafe	rate	1	121.181
+4	failsafe	rate	8	245.653
+4	rust-port	outage	8	18784682	600	35403222
+4	failsafe	outage	8	3979038	960	2695432
+4	rust-none	outage	8	25790080	6341017	0
+4	rust-port	outage	8	26178449	613	48667692
+4	failsafe	outage	8	3560468	1039	2449728
+4	rust-none	outage	8	26733170	6792333	0
+4	rust-port	outage	8	27313582	609	51553506
+4	failsafe	outage	8	3551374	988	2414605
+4	rust-none	outage	8	25919393	6555800	0
+4	rust-port	outage	8	26488707	619	50360239
+4	failsafe	outage	8	3578406	1032	2413832
+4	rust-none	outage	8	27175835	6860972	0
+4	rust-port	outage	8	25984237	616	47461894
+4	failsafe	outage	8	3798959	1044	2516627
+4	rust-none	outage	8	24624800	6265271	0
+4	gobreaker	closed	1	159.107
+4	gobreaker	flaky	1	160.130
+4	gobreaker	open	1	86.631
+4	gobreaker	closed	8	441.849
+4	gobreaker	flaky	8	438.605
+4	gobreaker	open	8	215.078
+4	gobreaker	rate	1	163.161
+4	gobreaker	rate	8	441.615
+4	gobreaker	outage	8	1885030	536	1427843
+4	go-none	outage	8	16152970	3852176	0
+4	gobreaker	outage	8	1862049	542	1445330
+4	go-none	outage	8	17378001	4338425	0
+4	gobreaker	outage	8	1900307	520	1498745
+4	go-none	outage	8	14653524	3851961	0
+4	gobreaker	outage	8	1871152	511	1440332
+4	go-none	outage	8	13916568	3688340	0
+4	gobreaker	outage	8	1555416	463	1053821
+4	go-none	outage	8	11044473	2784252	0
+5	breaker	closed	1	1.978
+5	breaker	flaky	1	4.475
+5	breaker	open	1	18.987
+5	breaker	closed	8	0.469
+5	breaker	flaky	8	28.639
+5	breaker	open	8	78.450
+5	breaker	rate	1	25.787
+5	breaker	rate	8	81.753
+5	breaker	calls	1	10.606
+5	breaker	calls	8	66.097
+5	breaker	watched	1	4.661
+5	locked	closed	1	26.343
+5	locked	flaky	1	26.328
+5	locked	open	1	31.515
+5	locked	closed	8	148.483
+5	locked	flaky	8	142.572
+5	locked	open	8	149.285
+5	breaker	outage	8	28110488	619	4925420
+5	blood-none	outage	8	27640716	6927125	0
+5	breaker	outage	8	26109488	601	4932022
+5	blood-none	outage	8	27743984	6955620	0
+5	breaker	outage	8	27205016	615	5845163
+5	blood-none	outage	8	28365599	7091844	0
+5	breaker	outage	8	27912707	613	5160093
+5	blood-none	outage	8	27935498	7005097	0
+5	breaker	outage	8	27814831	621	4980431
+5	blood-none	outage	8	28246614	7120251	0
+5	rust-port	closed	1	1.664
+5	rust-port	flaky	1	6.609
+5	rust-port	open	1	30.039
+5	rust-port	closed	8	0.247
+5	rust-port	flaky	8	39.914
+5	rust-port	open	8	4.139
+5	failsafe	closed	1	20.673
+5	failsafe	flaky	1	20.657
+5	failsafe	open	1	35.416
+5	failsafe	closed	8	43.610
+5	failsafe	flaky	8	42.179
+5	failsafe	open	8	72.791
+5	failsafe	rate	1	120.379
+5	failsafe	rate	8	253.770
+5	rust-port	outage	8	27631084	620	51415370
+5	failsafe	outage	8	3506573	1026	2338375
+5	rust-none	outage	8	27427745	6903177	0
+5	rust-port	outage	8	26542058	606	48210280
+5	failsafe	outage	8	3751820	911	2809721
+5	rust-none	outage	8	24328543	5982714	0
+5	rust-port	outage	8	27327530	619	50789998
+5	failsafe	outage	8	3911769	942	2599511
+5	rust-none	outage	8	27321491	6737330	0
+5	rust-port	outage	8	23993991	605	43608943
+5	failsafe	outage	8	3521305	991	2434414
+5	rust-none	outage	8	27626903	6925233	0
+5	rust-port	outage	8	27595527	618	50748405
+5	failsafe	outage	8	3484867	1012	2364829
+5	rust-none	outage	8	27765331	7015894	0
+5	gobreaker	closed	1	156.799
+5	gobreaker	flaky	1	158.076
+5	gobreaker	open	1	85.718
+5	gobreaker	closed	8	436.571
+5	gobreaker	flaky	8	398.109
+5	gobreaker	open	8	192.659
+5	gobreaker	rate	1	162.413
+5	gobreaker	rate	8	443.094
+5	gobreaker	outage	8	1804736	527	1360835
+5	go-none	outage	8	24104464	5963636	0
+5	gobreaker	outage	8	1822174	565	1360322
+5	go-none	outage	8	24181916	6056931	0
+5	gobreaker	outage	8	1819733	532	1360330
+5	go-none	outage	8	22317113	5547591	0
+5	gobreaker	outage	8	1793791	513	1398573
+5	go-none	outage	8	20522104	5339445	0
+5	gobreaker	outage	8	1829431	525	1377393
+5	go-none	outage	8	24232570	6069995	0
+6	breaker	closed	1	1.900
+6	breaker	flaky	1	4.409
+6	breaker	open	1	18.907
+6	breaker	closed	8	0.266
+6	breaker	flaky	8	30.233
+6	breaker	open	8	63.389
+6	breaker	rate	1	24.930
+6	breaker	rate	8	81.496
+6	breaker	calls	1	10.495
+6	breaker	calls	8	44.012
+6	breaker	watched	1	4.638
+6	locked	closed	1	26.082
+6	locked	flaky	1	26.046
+6	locked	open	1	31.338
+6	locked	closed	8	130.611
+6	locked	flaky	8	165.030
+6	locked	open	8	153.039
+6	breaker	outage	8	25618500	600	4829351
+6	blood-none	outage	8	24826758	6148267	0
+6	breaker	outage	8	25584177	598	5077743
+6	blood-none	outage	8	27143599	6687687	0
+6	breaker	outage	8	26350255	609	4939731
+6	blood-none	outage	8	24686156	6009797	0
+6	breaker	outage	8	24675723	603	5061376
+6	blood-none	outage	8	26671526	6672797	0
+6	breaker	outage	8	27275196	613	5092685
+6	blood-none	outage	8	26959536	6673517	0
+6	rust-port	closed	1	1.670
+6	rust-port	flaky	1	6.639
+6	rust-port	open	1	30.137
+6	rust-port	closed	8	0.346
+6	rust-port	flaky	8	38.512
+6	rust-port	open	8	4.843
+6	failsafe	closed	1	20.787
+6	failsafe	flaky	1	20.742
+6	failsafe	open	1	35.497
+6	failsafe	closed	8	43.525
+6	failsafe	flaky	8	42.339
+6	failsafe	open	8	72.958
+6	failsafe	rate	1	120.833
+6	failsafe	rate	8	230.091
+6	rust-port	outage	8	23741520	603	43438288
+6	failsafe	outage	8	3902740	853	3190022
+6	rust-none	outage	8	22408145	5676203	0
+6	rust-port	outage	8	25137880	619	45267078
+6	failsafe	outage	8	3577676	861	2790408
+6	rust-none	outage	8	25046630	6350320	0
+6	rust-port	outage	8	25090993	613	45908042
+6	failsafe	outage	8	3739330	880	2862206
+6	rust-none	outage	8	25232547	6362453	0
+6	rust-port	outage	8	25340012	609	46310773
+6	failsafe	outage	8	3664721	883	2769282
+6	rust-none	outage	8	24469352	6122916	0
+6	rust-port	outage	8	23431726	599	42126606
+6	failsafe	outage	8	3691517	876	2884303
+6	rust-none	outage	8	24926150	6329725	0
+6	gobreaker	closed	1	157.569
+6	gobreaker	flaky	1	158.698
+6	gobreaker	open	1	86.408
+6	gobreaker	closed	8	432.883
+6	gobreaker	flaky	8	441.491
+6	gobreaker	open	8	214.196
+6	gobreaker	rate	1	161.459
+6	gobreaker	rate	8	444.891
+6	gobreaker	outage	8	1832213	550	1397536
+6	go-none	outage	8	21802151	5430742	0
+6	gobreaker	outage	8	1922419	556	1404545
+6	go-none	outage	8	24683260	6111224	0
+6	gobreaker	outage	8	1900179	545	1397965
+6	go-none	outage	8	23863311	5924810	0
+6	gobreaker	outage	8	1897415	513	1406519
+6	go-none	outage	8	23047840	5803488	0
+6	gobreaker	outage	8	1903061	557	1396760
+6	go-none	outage	8	23736765	5963801	0
+7	breaker	closed	1	1.906
+7	breaker	flaky	1	4.418
+7	breaker	open	1	19.036
+7	breaker	closed	8	0.261
+7	breaker	flaky	8	25.897
+7	breaker	open	8	64.141
+7	breaker	rate	1	24.974
+7	breaker	rate	8	81.106
+7	breaker	calls	1	10.350
+7	breaker	calls	8	96.185
+7	breaker	watched	1	4.602
+7	locked	closed	1	26.054
+7	locked	flaky	1	26.068
+7	locked	open	1	31.448
+7	locked	closed	8	138.458
+7	locked	flaky	8	137.143
+7	locked	open	8	123.759
+7	breaker	outage	8	27756136	618	6249293
+7	blood-none	outage	8	28902244	7238051	0
+7	breaker	outage	8	28931890	617	6520727
+7	blood-none	outage	8	27538348	6867191	0
+7	breaker	outage	8	26553399	612	5605103
+7	blood-none	outage	8	21239143	5234911	0
+7	breaker	outage	8	23512089	591	5806793
+7	blood-none	outage	8	28199593	7127496	0
+7	breaker	outage	8	28693519	608	6435226
+7	blood-none	outage	8	28630741	7199093	0
+7	rust-port	closed	1	1.664
+7	rust-port	flaky	1	6.600
+7	rust-port	open	1	29.953
+7	rust-port	closed	8	0.255
+7	rust-port	flaky	8	43.837
+7	rust-port	open	8	4.006
+7	failsafe	closed	1	20.669
+7	failsafe	flaky	1	20.705
+7	failsafe	open	1	35.473
+7	failsafe	closed	8	52.065
+7	failsafe	flaky	8	51.448
+7	failsafe	open	8	76.341
+7	failsafe	rate	1	121.068
+7	failsafe	rate	8	254.629
+7	rust-port	outage	8	25183696	599	47205978
+7	failsafe	outage	8	3625463	1002	2417570
+7	rust-none	outage	8	26876094	6832201	0
+7	rust-port	outage	8	27461657	619	51159319
+7	failsafe	outage	8	3552820	1072	2356728
+7	rust-none	outage	8	27020699	6951301	0
+7	rust-port	outage	8	27344173	621	50678845
+7	failsafe	outage	8	3692344	984	2391642
+7	rust-none	outage	8	26955214	6831300	0
+7	rust-port	outage	8	27494638	617	52003645
+7	failsafe	outage	8	3536563	1068	2292898
+7	rust-none	outage	8	27263555	6783583	0
+7	rust-port	outage	8	26212822	631	49380819
+7	failsafe	outage	8	3703679	997	2377993
+7	rust-none	outage	8	26961770	6817145	0
+7	gobreaker	closed	1	157.407
+7	gobreaker	flaky	1	158.844
+7	gobreaker	open	1	86.206
+7	gobreaker	closed	8	437.785
+7	gobreaker	flaky	8	434.671
+7	gobreaker	open	8	214.558
+7	gobreaker	rate	1	161.459
+7	gobreaker	rate	8	444.169
+7	gobreaker	outage	8	1900928	550	1404920
+7	go-none	outage	8	24691872	6197918	0
+7	gobreaker	outage	8	1942000	543	1413544
+7	go-none	outage	8	24898986	6192293	0
+7	gobreaker	outage	8	1914429	553	1406543
+7	go-none	outage	8	24714826	6238435	0
+7	gobreaker	outage	8	1954615	554	1413583
+7	go-none	outage	8	23932940	6037877	0
+7	gobreaker	outage	8	1937104	534	1418092
+7	go-none	outage	8	24515468	6083060	0
+8	breaker	closed	1	1.861
+8	breaker	flaky	1	4.412
+8	breaker	open	1	18.961
+8	breaker	closed	8	0.239
+8	breaker	flaky	8	30.637
+8	breaker	open	8	64.169
+8	breaker	rate	1	25.006
+8	breaker	rate	8	80.274
+8	breaker	calls	1	10.394
+8	breaker	calls	8	97.301
+8	breaker	watched	1	4.612
+8	locked	closed	1	26.124
+8	locked	flaky	1	26.132
+8	locked	open	1	31.381
+8	locked	closed	8	140.279
+8	locked	flaky	8	133.472
+8	locked	open	8	128.695
+8	breaker	outage	8	28933379	618	6445623
+8	blood-none	outage	8	28786217	7112598	0
+8	breaker	outage	8	27988369	613	6348603
+8	blood-none	outage	8	27904899	6947571	0
+8	breaker	outage	8	28798503	621	6415746
+8	blood-none	outage	8	28835726	7222613	0
+8	breaker	outage	8	27129538	615	6187339
+8	blood-none	outage	8	26668474	6526931	0
+8	breaker	outage	8	28573609	617	6503029
+8	blood-none	outage	8	28908405	7233828	0
+8	rust-port	closed	1	1.667
+8	rust-port	flaky	1	6.593
+8	rust-port	open	1	29.912
+8	rust-port	closed	8	0.233
+8	rust-port	flaky	8	43.240
+8	rust-port	open	8	3.936
+8	failsafe	closed	1	20.676
+8	failsafe	flaky	1	20.671
+8	failsafe	open	1	35.738
+8	failsafe	closed	8	51.059
+8	failsafe	flaky	8	50.923
+8	failsafe	open	8	78.571
+8	failsafe	rate	1	120.651
+8	failsafe	rate	8	245.289
+8	rust-port	outage	8	25054746	614	45796729
+8	failsafe	outage	8	4544495	860	3185110
+8	rust-none	outage	8	24162702	6163743	0
+8	rust-port	outage	8	24957417	626	46487822
+8	failsafe	outage	8	3610604	1005	2503627
+8	rust-none	outage	8	26251242	6669960	0
+8	rust-port	outage	8	27076456	621	50028533
+8	failsafe	outage	8	3504520	1019	2336806
+8	rust-none	outage	8	26892277	6572925	0
+8	rust-port	outage	8	26277092	606	48573587
+8	failsafe	outage	8	3680973	904	2568665
+8	rust-none	outage	8	27164539	6857991	0
+8	rust-port	outage	8	25687482	612	48417166
+8	failsafe	outage	8	4081585	888	2928786
+8	rust-none	outage	8	24343859	6105237	0
+8	gobreaker	closed	1	157.946
+8	gobreaker	flaky	1	158.964
+8	gobreaker	open	1	86.048
+8	gobreaker	closed	8	433.403
+8	gobreaker	flaky	8	438.328
+8	gobreaker	open	8	214.464
+8	gobreaker	rate	1	161.482
+8	gobreaker	rate	8	443.640
+8	gobreaker	outage	8	1911495	545	1420271
+8	go-none	outage	8	23844798	5943025	0
+8	gobreaker	outage	8	1930866	517	1417351
+8	go-none	outage	8	24373517	6069363	0
+8	gobreaker	outage	8	1917764	550	1414074
+8	go-none	outage	8	24213622	6056876	0
+8	gobreaker	outage	8	1923026	549	1404614
+8	go-none	outage	8	23984317	6013818	0
+8	gobreaker	outage	8	1937199	562	1416330
+8	go-none	outage	8	24325276	6132641	0
+9	breaker	closed	1	1.855
+9	breaker	flaky	1	4.398
+9	breaker	open	1	18.916
+9	breaker	closed	8	0.241
+9	breaker	flaky	8	31.004
+9	breaker	open	8	64.271
+9	breaker	rate	1	24.935
+9	breaker	rate	8	80.381
+9	breaker	calls	1	10.330
+9	breaker	calls	8	97.386
+9	breaker	watched	1	4.596
+9	locked	closed	1	26.025
+9	locked	flaky	1	26.034
+9	locked	open	1	31.293
+9	locked	closed	8	141.680
+9	locked	flaky	8	141.006
+9	locked	open	8	121.142
+9	breaker	outage	8	29357857	620	6492399
+9	blood-none	outage	8	29118355	7328411	0
+9	breaker	outage	8	28084850	619	6250828
+9	blood-none	outage	8	29015898	7272122	0
+9	breaker	outage	8	29231574	619	6359791
+9	blood-none	outage	8	29042102	7287870	0
+9	breaker	outage	8	29259656	621	6413794
+9	blood-none	outage	8	28771854	7275887	0
+9	breaker	outage	8	29089455	617	6493145
+9	blood-none	outage	8	28730149	7190307	0
+9	rust-port	closed	1	1.662
+9	rust-port	flaky	1	6.584
+9	rust-port	open	1	29.899
+9	rust-port	closed	8	0.363
+9	rust-port	flaky	8	44.522
+9	rust-port	open	8	3.841
+9	failsafe	closed	1	20.668
+9	failsafe	flaky	1	20.610
+9	failsafe	open	1	35.357
+9	failsafe	closed	8	52.239
+9	failsafe	flaky	8	52.565
+9	failsafe	open	8	79.432
+9	failsafe	rate	1	120.498
+9	failsafe	rate	8	255.484
+9	rust-port	outage	8	27925250	612	52000178
+9	failsafe	outage	8	3464025	1023	2307710
+9	rust-none	outage	8	27902090	6980616	0
+9	rust-port	outage	8	27910792	616	51755237
+9	failsafe	outage	8	3503737	1036	2298971
+9	rust-none	outage	8	27786224	7018732	0
+9	rust-port	outage	8	27950358	618	51398412
+9	failsafe	outage	8	3497614	1022	2313992
+9	rust-none	outage	8	28006322	7039599	0
+9	rust-port	outage	8	27870721	622	51485954
+9	failsafe	outage	8	3523896	1012	2376198
+9	rust-none	outage	8	27919033	6973489	0
+9	rust-port	outage	8	27574278	616	51442395
+9	failsafe	outage	8	3486579	1101	2276555
+9	rust-none	outage	8	26832144	6813562	0
+9	gobreaker	closed	1	156.735
+9	gobreaker	flaky	1	158.022
+9	gobreaker	open	1	85.568
+9	gobreaker	closed	8	435.762
+9	gobreaker	flaky	8	440.972
+9	gobreaker	open	8	213.889
+9	gobreaker	rate	1	160.975
+9	gobreaker	rate	8	440.969
+9	gobreaker	outage	8	1953185	527	1443562
+9	go-none	outage	8	24542012	6119358	0
+9	gobreaker	outage	8	1929832	556	1409772
+9	go-none	outage	8	24317055	6094737	0
+9	gobreaker	outage	8	1952365	555	1417077
+9	go-none	outage	8	23533433	5932248	0
+9	gobreaker	outage	8	1927874	565	1408474
+9	go-none	outage	8	24226007	6141054	0
+9	gobreaker	outage	8	1962645	535	1419298
+9	go-none	outage	8	23994900	6045805	0
+10	breaker	closed	1	1.855
+10	breaker	flaky	1	4.402
+10	breaker	open	1	18.898
+10	breaker	closed	8	0.240
+10	breaker	flaky	8	31.067
+10	breaker	open	8	80.592
+10	breaker	rate	1	24.938
+10	breaker	rate	8	72.962
+10	breaker	calls	1	10.323
+10	breaker	calls	8	83.852
+10	breaker	watched	1	4.597
+10	locked	closed	1	25.990
+10	locked	flaky	1	25.964
+10	locked	open	1	31.278
+10	locked	closed	8	126.230
+10	locked	flaky	8	125.286
+10	locked	open	8	123.639
+10	breaker	outage	8	29258636	617	6639714
+10	blood-none	outage	8	28856304	7115049	0
+10	breaker	outage	8	28920955	616	6493831
+10	blood-none	outage	8	28823908	7089876	0
+10	breaker	outage	8	29345486	621	6620796
+10	blood-none	outage	8	29072055	7264184	0
+10	breaker	outage	8	29158413	616	6494312
+10	blood-none	outage	8	29042636	7260423	0
+10	breaker	outage	8	29289464	618	6639698
+10	blood-none	outage	8	29112067	7263758	0
+10	rust-port	closed	1	1.659
+10	rust-port	flaky	1	6.574
+10	rust-port	open	1	29.893
+10	rust-port	closed	8	0.234
+10	rust-port	flaky	8	45.164
+10	rust-port	open	8	3.806
+10	failsafe	closed	1	20.625
+10	failsafe	flaky	1	20.618
+10	failsafe	open	1	35.339
+10	failsafe	closed	8	52.280
+10	failsafe	flaky	8	52.208
+10	failsafe	open	8	79.261
+10	failsafe	rate	1	120.384
+10	failsafe	rate	8	254.312
+10	rust-port	outage	8	28028787	619	51951377
+10	failsafe	outage	8	3522922	1128	2327449
+10	rust-none	outage	8	26016458	6691710	0
+10	rust-port	outage	8	27748176	619	51348912
+10	failsafe	outage	8	3500407	1031	2345126
+10	rust-none	outage	8	27901730	7029316	0
+10	rust-port	outage	8	27673073	614	51529074
+10	failsafe	outage	8	3483486	1071	2346723
+10	rust-none	outage	8	27827949	6960740	0
+10	rust-port	outage	8	27748697	609	52120646
+10	failsafe	outage	8	3488325	1064	2336943
+10	rust-none	outage	8	27933005	7003156	0
+10	rust-port	outage	8	27856432	619	51884284
+10	failsafe	outage	8	3494858	1028	2331984
+10	rust-none	outage	8	27879315	6993220	0
+10	gobreaker	closed	1	156.768
+10	gobreaker	flaky	1	158.075
+10	gobreaker	open	1	85.610
+10	gobreaker	closed	8	439.790
+10	gobreaker	flaky	8	437.593
+10	gobreaker	open	8	214.008
+10	gobreaker	rate	1	160.695
+10	gobreaker	rate	8	443.290
+10	gobreaker	outage	8	1915745	541	1441103
+10	go-none	outage	8	24213003	6064877	0
+10	gobreaker	outage	8	1926869	534	1411128
+10	go-none	outage	8	24528760	6026183	0
+10	gobreaker	outage	8	1937435	543	1415528
+10	go-none	outage	8	24094950	5974845	0
+10	gobreaker	outage	8	1941662	515	1410120
+10	go-none	outage	8	24510756	6115206	0
+10	gobreaker	outage	8	1958042	547	1422345
+10	go-none	outage	8	24186111	6030866	0
