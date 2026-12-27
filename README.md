@@ -11,6 +11,16 @@ A lock-free circuit breaker for [Blood](https://blood-lang.org). It stops callin
 
 Written against Blood `0.0.25`, which is pre-alpha.
 
+## Three states
+
+| State | Calls | Leaves when |
+|---|---|---|
+| Closed | All admitted | `failure_threshold` failures in a row open it, or a `failure_rate` over a window |
+| Open | All rejected | `cooldown_ns` has passed, and the next call turns it half-open |
+| Half-open | At most `probes` at once | `success_threshold` successes close it, one failure reopens it |
+
+A permit from before a state change is ignored when it reports, so a slow call can't close a breaker that opened while it ran.
+
 ## Install
 
 ```sh
@@ -93,16 +103,7 @@ let b = breaker.Breaker.new(window_calls: 100, slow_call_ns: 2_000_000_000, slow
 let b = breaker.Breaker.new(cooldown_ns: 1_000_000_000, cooldown_max_ns: 60_000_000_000)?
 ```
 
-## Counters
-
-A breaker counts the calls it rejected and the times it opened:
-
-```blood
-let seen = b.stats()
-note(seen.rejected, seen.opened)
-```
-
-## State changes
+## Watch it
 
 Ask after a call. Of all the callers that ask, exactly one is handed each change:
 
@@ -128,17 +129,14 @@ let w = breaker.Breaker.new()?.watch(Opens { count: std.sync.Atomic.new<u64>(0) 
 let reply = try w.call() { fetch(url) }
 ```
 
-A watcher can't use services such as logging, because Blood keeps stored code free of them. Use `on_change` for that.
+A watcher can't yet use services such as logging, because Blood keeps stored code free of them. Use `on_change` for that.
 
-## States
+A breaker also counts the calls it rejected and the times it opened:
 
-| State | Calls | Leaves when |
-|---|---|---|
-| Closed | All admitted | `failure_threshold` failures in a row open it, or a `failure_rate` over a window |
-| Open | All rejected | `cooldown_ns` has passed, and the next call turns it half-open |
-| Half-open | At most `probes` at once | `success_threshold` successes close it, one failure reopens it |
-
-A permit from before a state change is ignored when it reports, so a slow call can't close a breaker that opened while it ran.
+```blood
+let seen = b.stats()
+note(seen.rejected, seen.opened)
+```
 
 ## Configuration
 
@@ -175,17 +173,10 @@ With 8 threads sharing one breaker through 20 short outages, breaker serves 13.8
 
 Method, all workloads and caveats are in [bench/README.md](bench/README.md).
 
-## Not here yet
-
-A watcher that can use services such as logging. Blood keeps stored code free of them, so use `on_change` for that.
-
 ## Develop
 
 ```sh
 blood test
-```
-
-```sh
 blood check && blood lint
 ```
 

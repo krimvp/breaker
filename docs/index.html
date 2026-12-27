@@ -109,22 +109,18 @@ b.record_failure_at(<span class="k">move</span> permit, 5_200)
 <section class="band" id="opens">
   <h2>Opens on your terms</h2>
   <div class="body">
-    <p class="say">failures in a row by default. or a failure rate over a window of time or of calls, calls that answer too slowly, and probes that hang. it can wait longer each time a probe fails.</p>
+    <p class="say">failures in a row by default. or a failure rate over a window of time or of calls, calls that answer too slowly, and probes that hang. it can wait longer each time a probe fails, and it tells you when its state changes.</p>
   </div>
   <div class="wide tabs">
     <input type="radio" name="opens" id="opens-rate" checked>
     <input type="radio" name="opens" id="opens-slow">
     <input type="radio" name="opens" id="opens-probes">
     <input type="radio" name="opens" id="opens-changes">
-    <input type="radio" name="opens" id="opens-watcher">
-    <input type="radio" name="opens" id="opens-counters">
     <nav class="tabbar" aria-label="What opens the breaker">
       <label for="opens-rate">rate</label>
       <label for="opens-slow">slow calls</label>
       <label for="opens-probes">probes</label>
       <label for="opens-changes">changes</label>
-      <label for="opens-watcher">watcher</label>
-      <label for="opens-counters">counters</label>
     </nav>
     <section class="panel">
       <p class="caption">judge a failure rate instead of a run. <b>over the last 10 seconds, or over the last 100 calls.</b></p>
@@ -156,31 +152,9 @@ b.record_failure_at(<span class="k">move</span> permit, 5_200)
 )?</pre>
     </section>
     <section class="panel">
-      <p class="caption">react when the state changes. <b>of all the callers that ask, exactly one is handed each change.</b></p>
+      <p class="caption">ask after a call, or store a watcher that is told. <b>of all the callers that ask, exactly one is handed each change.</b></p>
 <pre><span class="k">let</span> reply = <span class="k">try</span> b.call() { fetch(url) }
 b.on_change() { change =&gt; note(change.from, change.to) }</pre>
-    </section>
-    <section class="panel">
-      <p class="caption">or store a watcher with the breaker. <b>it is told about each change without being asked.</b></p>
-<pre><span class="k">struct</span> Opens { count: std.sync.Atomic&lt;u64&gt; }
-
-<span class="k">impl</span> breaker.Watcher <span class="k">for</span> Opens {
-    <span class="k">fn</span> changed(o: Opens, change: breaker.Change) {
-        <span class="k">if</span> change.to == breaker.State.Open {
-            <span class="k">let</span> _ = o.count.fetch_add(1, std.sync.Ordering.AcqRel)
-        }
-    }
-}
-
-<span class="k">let</span> w = breaker.Breaker.new()?.watch(Opens {
-    count: std.sync.Atomic.new&lt;u64&gt;(0),
-})
-<span class="k">let</span> reply = <span class="k">try</span> w.call() { fetch(url) }</pre>
-    </section>
-    <section class="panel">
-      <p class="caption">a breaker counts what it turned away. <b>rejected calls, and the times it opened.</b></p>
-<pre><span class="k">let</span> seen = b.stats()
-note(seen.rejected, seen.opened)</pre>
     </section>
   </div>
 </section>
