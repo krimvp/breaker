@@ -1,0 +1,15 @@
+[package]
+name = "breaker-bench"
+version = "0.1.0"
+edition = "2021"
+publish = false
+
+[dependencies]
+failsafe = { version = "1", default-features = false }
+
+# Blood keeps overflow checks in release builds, so Rust does here too.
+[profile.release]
+opt-level = 3
+overflow-checks = true
+codegen-units = 1
+lto = "fat"

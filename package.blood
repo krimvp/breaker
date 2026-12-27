@@ -1,0 +1,8 @@
+/// `breaker`: a lock-free, zero-allocation circuit breaker with closed, open and half-open
+/// states, linear permits, explicit timestamps and `std.sys.Clock` conveniences.
+Package {
+    name: "breaker"
+    version: "0.1.0"
+    caps: []
+    test_caps: [.Clock, .Scheduler]
+}

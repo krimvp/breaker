@@ -1,0 +1,71 @@
+/// The examples in `README.md`, written the way another package would call `breaker`.
+namespace breaker.readme
+
+@derive(Copy, Eq, Show)
+priv struct HttpError { status: u64 }
+
+priv fn fetch(status: u64) -> Result<str, HttpError> {
+    if status == 200 {
+        .Ok("pong")
+    } else {
+        .Err(HttpError { status })
+    }
+}
+
+priv fn ping(status: u64) -> str fails { HttpError } {
+    if status != 200 {
+        fail HttpError { status }
+    }
+    "pong"
+}
+
+test "README: wrap a call" {
+    provide { std.sys.Clock.Test } {
+        let b = breaker.Breaker.new(failure_threshold: 3, cooldown_ns: 30_000_000_000)?
+
+        let reply = try {
+            b.call() { fetch(200) }?
+        } catch {
+            breaker.Rejected { .. } => .Err(HttpError { status: 503 })
+        }
+        assert reply == .Ok("pong")
+    }
+}
+
+test "README: count only server errors" {
+    provide { std.sys.Clock.Test } {
+        let b = breaker.Breaker.new(failure_threshold: 3)?
+        let reply = b.call_if({ => fetch(404) }, { e => e.status >= 500 })?
+        assert reply == .Err(HttpError { status: 404 })
+        assert b.failures() == 0
+    }
+}
+
+test "README: hold the permit yourself" {
+    provide { std.sys.Clock.Test } {
+        let b = breaker.Breaker.new(failure_threshold: 1, cooldown_ns: 1_000)?
+
+        let permit = b.acquire()?
+        let reply = try ping(500)
+        if reply.is_ok() {
+            b.record_success(move permit)
+        } else {
+            b.record_failure(move permit)
+        }
+        assert reply == .Err(HttpError { status: 500 })
+        assert b.state() == breaker.State.Open
+        assert b.retry_after() == 1_000
+    }
+}
+
+test "README: explicit timestamps" {
+    let b = breaker.Breaker.new(failure_threshold: 1, cooldown_ns: 1_000)?
+    let permit = b.acquire_at(5_000)?
+    b.record_failure_at(move permit, 5_200)
+    assert b.retry_after_at(5_700) == 500
+
+    let probe = b.acquire_at(6_200)?
+    assert probe.is_probe()
+    b.record_success(move probe)
+    assert b.state() == breaker.State.Closed
+}

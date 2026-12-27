@@ -1,0 +1,477 @@
+/// Tests for `breaker.blood`: every transition of the state machine with explicit timestamps,
+/// stale permits, the `std.sys.Clock` entry points, zero-allocation use, and concurrent
+/// callers on one borrowed breaker.
+namespace breaker
+
+@derive(Copy, Eq, Show)
+priv struct Boom { code: u64 }
+
+priv fn check_portable_shareable<T: std.Portable + std.Shareable>(_x: T) {}
+
+/// The rejection `b` gives a call at `now_ns`, or `.None` after admitting and cancelling it.
+priv fn rejection_at(b: Breaker, now_ns: u64) -> Option<Rejected> {
+    try {
+        let p = b.acquire_at(now_ns)?
+        b.cancel(move p)
+        Option.None
+    } catch {
+        Rejected { state, retry_after_ns } => .Some(Rejected { state, retry_after_ns })
+    }
+}
+
+/// Admits a call at `now_ns` for a test that holds several permits at once. A rejection
+/// fails the test and hands back a permit that no breaker recognises.
+priv fn admit_at(b: Breaker, now_ns: u64) -> Permit needs { std.test.Asserts } {
+    try { b.acquire_at(now_ns)? } catch {
+        Rejected { .. } => {
+            std.test.fail_msg("breaker rejected a call the test expected it to admit")
+            Permit { epoch: std.u64.MAX, probe: false }
+        },
+    }
+}
+
+/// Admits `count` calls at `now_ns` and reports each as failed.
+priv fn fail_calls(b: Breaker, count: u64, now_ns: u64) needs { std.test.Asserts } {
+    for _ in 0..count {
+        let p = admit_at(b, now_ns)
+        b.record_failure_at(move p, now_ns)
+    }
+}
+
+test "Breaker.new accepts the defaults and names the field that is out of range" {
+    let b = Breaker.new(Config {})?
+    check_portable_shareable<Breaker>(b)
+    assert b.state() == State.Closed
+    assert b.failures() == 0
+    assert b.config() == Config { failure_threshold: 5, cooldown_ns: 30_000_000_000, probes: 1, success_threshold: 1 }
+
+    let top = Breaker.new(
+        failure_threshold: MAX_FAILURE_THRESHOLD,
+        probes: MAX_PROBES,
+        success_threshold: MAX_PROBES,
+    )?
+    assert top.state() == State.Closed
+
+    let bad: u64 = try { let _ = Breaker.new(failure_threshold: 0)?; 0 } catch {
+        ConfigError.FailureThreshold => 1,
+        ConfigError.Probes => 2,
+        ConfigError.SuccessThreshold => 3,
+    }
+    assert bad == 1
+    assert (try Breaker.new(failure_threshold: MAX_FAILURE_THRESHOLD + 1)).err() == .Some(ConfigError.FailureThreshold)
+    assert (try Breaker.new(probes: 0)).err() == .Some(ConfigError.Probes)
+    assert (try Breaker.new(probes: MAX_PROBES + 1)).err() == .Some(ConfigError.Probes)
+    assert (try Breaker.new(success_threshold: 0)).err() == .Some(ConfigError.SuccessThreshold)
+    assert (try Breaker.new(success_threshold: MAX_PROBES + 1)).err() == .Some(ConfigError.SuccessThreshold)
+}
+
+test "closed breaker counts failures in a row and a success clears the run" {
+    let b = Breaker.new(failure_threshold: 3, cooldown_ns: 100)?
+    fail_calls(b, 2, 10)
+    assert b.state() == State.Closed
+    assert b.failures() == 2
+
+    let ok = b.acquire_at(11)?
+    assert !ok.is_probe()
+    b.record_success(move ok)
+    assert b.failures() == 0
+
+    fail_calls(b, 2, 12)
+    assert b.state() == State.Closed
+    assert b.failures() == 2
+
+    let ignored = b.acquire_at(13)?
+    b.cancel(move ignored)
+    assert b.failures() == 2
+}
+
+test "breaker opens at the threshold and rejects until the cooldown has passed" {
+    let b = Breaker.new(failure_threshold: 3, cooldown_ns: 100)?
+    fail_calls(b, 3, 50)
+    assert b.state() == State.Open
+    assert b.failures() == 0
+
+    assert rejection_at(b, 50) == .Some(Rejected { state: State.Open, retry_after_ns: 100 })
+    assert rejection_at(b, 149) == .Some(Rejected { state: State.Open, retry_after_ns: 1 })
+    assert b.retry_after_at(50) == 100
+    assert b.retry_after_at(149) == 1
+    assert b.retry_after_at(150) == 0
+    assert b.retry_after_at(9_000) == 0
+    // A timestamp from before the breaker opened waits out the whole distance.
+    assert rejection_at(b, 0) == .Some(Rejected { state: State.Open, retry_after_ns: 150 })
+    assert b.state() == State.Open
+}
+
+test "first call after the cooldown probes, and its success closes the breaker" {
+    let b = Breaker.new(failure_threshold: 1, cooldown_ns: 100)?
+    fail_calls(b, 1, 0)
+    assert b.state() == State.Open
+
+    let probe = b.acquire_at(100)?
+    assert probe.is_probe()
+    assert b.state() == State.HalfOpen
+    assert b.retry_after_at(100) == 0
+    assert rejection_at(b, 100) == .Some(Rejected { state: State.HalfOpen, retry_after_ns: 0 })
+
+    b.record_success(move probe)
+    assert b.state() == State.Closed
+    assert b.failures() == 0
+    assert rejection_at(b, 100) == .None
+}
+
+test "failed probe reopens the breaker and restarts the cooldown" {
+    let b = Breaker.new(failure_threshold: 1, cooldown_ns: 100)?
+    fail_calls(b, 1, 0)
+
+    let probe = b.acquire_at(130)?
+    b.record_failure_at(move probe, 140)
+    assert b.state() == State.Open
+    assert rejection_at(b, 239) == .Some(Rejected { state: State.Open, retry_after_ns: 1 })
+
+    let again = b.acquire_at(240)?
+    assert again.is_probe()
+    b.record_success(move again)
+    assert b.state() == State.Closed
+}
+
+test "half-open breaker runs at most `probes` at once and closes after `success_threshold`" {
+    let b = Breaker.new(failure_threshold: 1, cooldown_ns: 10, probes: 2, success_threshold: 3)?
+    fail_calls(b, 1, 0)
+
+    let p1 = admit_at(b, 10)
+    let p2 = admit_at(b, 10)
+    assert rejection_at(b, 10) == .Some(Rejected { state: State.HalfOpen, retry_after_ns: 0 })
+
+    b.record_success(move p1)
+    assert b.state() == State.HalfOpen
+    let p3 = admit_at(b, 11)
+    assert rejection_at(b, 11) == .Some(Rejected { state: State.HalfOpen, retry_after_ns: 0 })
+
+    b.record_success(move p2)
+    assert b.state() == State.HalfOpen
+    b.record_success(move p3)
+    assert b.state() == State.Closed
+}
+
+test "cancelled probe frees its slot without counting" {
+    let b = Breaker.new(failure_threshold: 1, cooldown_ns: 10, success_threshold: 2)?
+    fail_calls(b, 1, 0)
+
+    let p1 = b.acquire_at(10)?
+    assert rejection_at(b, 10) == .Some(Rejected { state: State.HalfOpen, retry_after_ns: 0 })
+    b.cancel(move p1)
+    assert b.state() == State.HalfOpen
+
+    let p2 = b.acquire_at(10)?
+    b.record_success(move p2)
+    assert b.state() == State.HalfOpen
+    let p3 = b.acquire_at(10)?
+    b.record_success(move p3)
+    assert b.state() == State.Closed
+}
+
+test "permit from an earlier epoch changes nothing when it reports" {
+    let b = Breaker.new(failure_threshold: 2, cooldown_ns: 10, probes: 2, success_threshold: 2)?
+
+    // Three calls start while closed; two fail and open the breaker.
+    let slow_ok = admit_at(b, 0)
+    let slow_err = admit_at(b, 0)
+    let slow_cancel = admit_at(b, 0)
+    fail_calls(b, 2, 0)
+    assert b.state() == State.Open
+
+    // While open, a late result neither closes it nor restarts the cooldown.
+    b.record_success(move slow_ok)
+    assert b.state() == State.Open
+    assert b.retry_after_at(5) == 5
+
+    // While half-open, late results take no probe slot and count for nothing.
+    let probe = admit_at(b, 10)
+    b.record_failure_at(move slow_err, 10)
+    assert b.state() == State.HalfOpen
+    b.cancel(move slow_cancel)
+    let second = admit_at(b, 10)
+    assert rejection_at(b, 10) == .Some(Rejected { state: State.HalfOpen, retry_after_ns: 0 })
+
+    // A probe from one half-open spell counts for nothing in the next.
+    b.record_failure_at(move second, 20)
+    assert b.state() == State.Open
+    let fresh = admit_at(b, 30)
+    b.record_success(move probe)
+    assert b.state() == State.HalfOpen
+    let other = admit_at(b, 30)
+    assert rejection_at(b, 30) == .Some(Rejected { state: State.HalfOpen, retry_after_ns: 0 })
+    b.record_success(move fresh)
+    assert b.state() == State.HalfOpen
+    b.record_success(move other)
+    assert b.state() == State.Closed
+}
+
+test "trip_at opens by hand and reset closes by hand" {
+    let b = Breaker.new(failure_threshold: 5, cooldown_ns: 100)?
+    let held = b.acquire_at(0)?
+    b.trip_at(40)
+    assert b.state() == State.Open
+    assert b.retry_after_at(40) == 100
+
+    // Tripping an open breaker keeps the cooldown it has.
+    b.trip_at(90)
+    assert b.retry_after_at(90) == 50
+
+    b.reset()
+    assert b.state() == State.Closed
+    assert b.failures() == 0
+
+    // A permit from before the trip is stale after the reset too.
+    b.record_failure_at(move held, 95)
+    assert b.failures() == 0
+
+    fail_calls(b, 4, 100)
+    assert b.failures() == 4
+    b.reset()
+    assert b.failures() == 0
+
+    // Tripping while half-open reopens, and reset drops the probes that were running.
+    b.trip_at(200)
+    let probe = b.acquire_at(300)?
+    b.trip_at(310)
+    assert b.state() == State.Open
+    assert b.retry_after_at(310) == 100
+    b.record_success(move probe)
+    assert b.state() == State.Open
+    let p2 = b.acquire_at(410)?
+    b.reset()
+    assert b.state() == State.Closed
+    b.record_failure_at(move p2, 411)
+    assert b.failures() == 0
+}
+
+test "zero cooldown probes at once and a huge one saturates" {
+    let quick = Breaker.new(failure_threshold: 1, cooldown_ns: 0)?
+    fail_calls(quick, 1, 7)
+    assert quick.state() == State.Open
+    assert quick.retry_after_at(7) == 0
+    let probe = quick.acquire_at(7)?
+    assert probe.is_probe()
+    quick.record_failure_at(move probe, 7)
+    assert quick.state() == State.Open
+
+    let stuck = Breaker.new(failure_threshold: 1, cooldown_ns: std.u64.MAX)?
+    fail_calls(stuck, 1, 1_000)
+    assert stuck.retry_after_at(1_000) == std.u64.MAX - 1_000
+    assert rejection_at(stuck, std.u64.MAX - 1) == .Some(Rejected { state: State.Open, retry_after_ns: 1 })
+    let late = stuck.acquire_at(std.u64.MAX)?
+    assert late.is_probe()
+    stuck.cancel(move late)
+}
+
+test "Clock entry points read std.sys.Clock" {
+    provide { std.sys.Clock.Test } {
+        let b = Breaker.new(failure_threshold: 2, cooldown_ns: 100)?
+        std.sys.Clock.Test.advance(std.time.nanos(1_000))
+
+        let p1 = b.acquire()?
+        b.record_failure(move p1)
+        let p2 = b.acquire()?
+        b.record_failure(move p2)
+        assert b.state() == State.Open
+        assert b.retry_after() == 100
+
+        std.sys.Clock.Test.advance(std.time.nanos(60))
+        assert b.retry_after() == 40
+        let early = try { let p = b.acquire()?; b.cancel(move p); 0u64 } catch {
+            Rejected { retry_after_ns, .. } => retry_after_ns
+        }
+        assert early == 40
+
+        std.sys.Clock.Test.advance(std.time.nanos(40))
+        let probe = b.acquire()?
+        assert probe.is_probe()
+        b.record_success(move probe)
+        assert b.state() == State.Closed
+
+        b.trip()
+        assert b.state() == State.Open
+        assert b.retry_after() == 100
+    }
+}
+
+test "call counts Ok as success and Err as failure, and skips the closure when rejected" {
+    provide { std.sys.Clock.Test } {
+        let b = Breaker.new(failure_threshold: 2, cooldown_ns: 100)?
+        let runs: u64 = 0
+
+        let first: Result<u64, Boom> = b.call() { runs += 1; .Ok(7) }?
+        assert first == .Ok(7)
+
+        let second: Result<u64, Boom> = b.call() { runs += 1; .Err(Boom { code: 503 }) }?
+        assert second == .Err(Boom { code: 503 })
+        assert b.failures() == 1
+        let third: Result<u64, Boom> = b.call() { runs += 1; .Err(Boom { code: 503 }) }?
+        assert third.is_err()
+        assert b.state() == State.Open
+        assert runs == 3
+
+        let wait = try {
+            let _: Result<u64, Boom> = b.call() { runs += 1; .Ok(1) }?
+            0u64
+        } catch {
+            Rejected { retry_after_ns, .. } => retry_after_ns
+        }
+        assert wait == 100
+        assert runs == 3
+
+        std.sys.Clock.Test.advance(std.time.nanos(100))
+        let healed: Result<u64, Boom> = b.call() { runs += 1; .Ok(9) }?
+        assert healed == .Ok(9)
+        assert b.state() == State.Closed
+        assert runs == 4
+    }
+}
+
+test "call_if counts only the errors that trip" {
+    provide { std.sys.Clock.Test } {
+        let b = Breaker.new(failure_threshold: 2, cooldown_ns: 100)?
+
+        // A client error says nothing about the dependency, however often it repeats.
+        for _ in 0..5 {
+            let r: Result<u64, Boom> = b.call_if({ => .Err(Boom { code: 404 }) }, { e => e.code >= 500 })?
+            assert r == .Err(Boom { code: 404 })
+        }
+        assert b.state() == State.Closed
+        assert b.failures() == 0
+
+        let down: Result<u64, Boom> = b.call_if({ => .Err(Boom { code: 500 }) }, { e => e.code >= 500 })?
+        assert down.is_err()
+        assert b.failures() == 1
+        // A client error leaves the run of failures alone; a success clears it.
+        let skipped: Result<u64, Boom> = b.call_if({ => .Err(Boom { code: 400 }) }, { e => e.code >= 500 })?
+        assert skipped.is_err()
+        assert b.failures() == 1
+        let ok: Result<u64, Boom> = b.call_if({ => .Ok(1) }, { e => e.code >= 500 })?
+        assert ok == .Ok(1)
+        assert b.failures() == 0
+
+        for _ in 0..2 {
+            let r: Result<u64, Boom> = b.call_if({ => .Err(Boom { code: 502 }) }, { e => e.code >= 500 })?
+            assert r.is_err()
+        }
+        assert b.state() == State.Open
+
+        // A probe that ends in a client error frees its slot and leaves the breaker half-open.
+        std.sys.Clock.Test.advance(std.time.nanos(100))
+        let probe: Result<u64, Boom> = b.call_if({ => .Err(Boom { code: 404 }) }, { e => e.code >= 500 })?
+        assert probe.is_err()
+        assert b.state() == State.HalfOpen
+        let heal: Result<u64, Boom> = b.call_if({ => .Ok(2) }, { e => e.code >= 500 })?
+        assert heal == .Ok(2)
+        assert b.state() == State.Closed
+    }
+}
+
+@budget(max_heap_allocs: 0)
+priv fn cycle_zero_alloc(rounds: u64) -> u64 needs { std.test.Asserts } fails { ConfigError, Rejected } {
+    let closes: u64 = 0
+    for i in 0..rounds {
+        let b = Breaker.new(failure_threshold: 2, cooldown_ns: 10, probes: 2, success_threshold: 2)?
+        fail_calls(b, 2, i)
+        if rejection_at(b, i + 9) is .Some(_) {
+            let p1 = b.acquire_at(i + 10)?
+            errdefer b.cancel(move p1)
+            let p2 = b.acquire_at(i + 10)?
+            b.record_success(move p1)
+            b.record_success(move p2)
+        }
+        if b.state() == State.Closed {
+            closes += 1
+        }
+    }
+    closes
+}
+
+test "breaker runs whole cycles with zero heap allocations" {
+    assert cycle_zero_alloc(10_000)? == 10_000
+}
+
+priv fn raise_peak(peak: std.sync.Atomic<u64>, seen: u64) {
+    loop (cur: u64 = peak.load(std.sync.Ordering.Acquire)) {
+        if seen <= cur {
+            break
+        }
+        let (actual, won) = peak.compare_exchange(
+            cur,
+            seen,
+            std.sync.Ordering.AcqRel,
+            std.sync.Ordering.Acquire,
+        )
+        if won {
+            break
+        }
+        continue(actual)
+    }
+}
+
+/// Makes `rounds` calls against `b` on a shared logical clock, failing every third one, and
+/// returns how many were admitted. `probing` counts probes in flight and `peak` its maximum.
+priv fn hammer(
+    b: Breaker,
+    clock: std.sync.Atomic<u64>,
+    probing: std.sync.Atomic<u64>,
+    peak: std.sync.Atomic<u64>,
+    id: u64,
+    rounds: u64,
+) -> u64 {
+    let admitted: u64 = 0
+    for i in 0..rounds {
+        let now = clock.fetch_add(1, std.sync.Ordering.AcqRel)
+        admitted += try {
+            let p = b.acquire_at(now)?
+            let probe = p.is_probe()
+            if probe {
+                raise_peak(peak, probing.fetch_add(1, std.sync.Ordering.AcqRel) + 1)
+                let _ = probing.fetch_sub(1, std.sync.Ordering.AcqRel)
+            }
+            if (i + id) % 3 == 0 {
+                b.record_failure_at(move p, now)
+            } else {
+                b.record_success(move p)
+            }
+            1u64
+        } catch {
+            Rejected { .. } => 0u64
+        }
+    }
+    admitted
+}
+
+test "concurrent callers on one borrowed breaker never run two probes at once" {
+    let b = Breaker.new(failure_threshold: 2, cooldown_ns: 5, probes: 1, success_threshold: 2)?
+    let clock = std.sync.Atomic.new<u64>(0)
+    let probing = std.sync.Atomic.new<u64>(0)
+    let peak = std.sync.Atomic.new<u64>(0)
+    let rounds: u64 = 20_000
+    let admitted: u64 = provide { std.tasks.PoolTasks } {
+        scope {
+            let f1 = fork { hammer(b, clock, probing, peak, 0, rounds) }
+            let f2 = fork { hammer(b, clock, probing, peak, 1, rounds) }
+            let f3 = fork { hammer(b, clock, probing, peak, 2, rounds) }
+            let f4 = fork { hammer(b, clock, probing, peak, 3, rounds) }
+            std.tasks.Task.join_ok(move f1) + std.tasks.Task.join_ok(move f2)
+                + std.tasks.Task.join_ok(move f3) + std.tasks.Task.join_ok(move f4)
+        }
+    }
+    assert admitted > 0
+    assert admitted <= rounds * 4
+    assert clock.load(std.sync.Ordering.Acquire) == rounds * 4
+    assert probing.load(std.sync.Ordering.Acquire) == 0
+    assert peak.load(std.sync.Ordering.Acquire) == 1
+
+    // Every permit was handed back, so the breaker still completes a cycle.
+    b.reset()
+    fail_calls(b, 2, rounds * 4)
+    let probe = b.acquire_at(rounds * 4 + 5)?
+    b.record_success(move probe)
+    let last = b.acquire_at(rounds * 4 + 5)?
+    b.record_success(move last)
+    assert b.state() == State.Closed
+}

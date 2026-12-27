@@ -1,0 +1,260 @@
+/// Benchmark program for `breaker`. It times the same five workloads as `bench/go` and
+/// `bench/rust`, and prints one tab-separated line per workload:
+/// `impl  workload  threads  ns_per_call` (median of `SAMPLES` runs).
+///
+/// It also times `locked`, the plain way to write a breaker: the closed and open logic behind
+/// one `std.sync.Mutex`, with no half-open state, so it does less work per call than `breaker`.
+namespace breaker.bench
+
+@derive(Copy)
+priv struct Down {}
+
+@derive(Copy)
+priv struct Locked {
+    open: bool,
+    failures: u64,
+    opened_at_ns: u64,
+}
+
+priv const SAMPLES: u64 = 15
+priv const CALLS: u64 = 5_000_000
+priv const THREADS: u64 = 8
+priv const CALLS_PER_THREAD: u64 = 1_000_000
+priv const THRESHOLD: u64 = 5
+priv const COOLDOWN_NS: u64 = 3_600_000_000_000
+priv const OUTAGE_RUNS: u64 = 5
+priv const OUTAGE_NS: u64 = 2_000_000_000
+priv const OUTAGE_COOLDOWN_NS: u64 = 1_000_000
+
+/// One guarded call on `breaker`. A workload fails every tenth call when `flaky`.
+@inline
+priv fn guarded(cb: breaker.Breaker, i: u64, flaky: bool) -> u64 needs { std.sys.Clock } {
+    let r: Result<u64, Down> = try {
+        cb.call() { if flaky && i % 10 == 9 { .Err(Down {}) } else { .Ok(i) } }?
+    } catch {
+        breaker.Rejected { .. } => .Err(Down {})
+    }
+    if r is .Ok(v) { v } else { 0 }
+}
+
+/// One guarded call on the mutex baseline.
+@inline
+priv fn locked(m: std.sync.Mutex<Locked>, i: u64, flaky: bool) -> u64 needs { std.sys.Clock } {
+    let admitted = m.with { mut s =>
+        if !s.open {
+            true
+        } else if std.sys.Clock.now() - s.opened_at_ns >= COOLDOWN_NS {
+            s.open = false
+            s.failures = 0
+            true
+        } else {
+            false
+        }
+    }
+    if !admitted {
+        return 0
+    }
+    let ok = !(flaky && i % 10 == 9)
+    m.with { mut s =>
+        if ok {
+            s.failures = 0
+        } else {
+            s.failures += 1
+            if s.failures >= THRESHOLD {
+                s.open = true
+                s.opened_at_ns = std.sys.Clock.now()
+            }
+        }
+    }
+    if ok { i } else { 0 }
+}
+
+priv fn run_breaker(cb: breaker.Breaker, calls: u64, flaky: bool) -> u64 needs { std.sys.Clock } {
+    let acc: u64 = 0
+    for i in 0..calls {
+        acc = acc.wrapping_add(guarded(cb, i, flaky).black_box())
+    }
+    acc
+}
+
+priv fn run_locked(m: std.sync.Mutex<Locked>, calls: u64, flaky: bool) -> u64 needs { std.sys.Clock } {
+    let acc: u64 = 0
+    for i in 0..calls {
+        acc = acc.wrapping_add(locked(m, i, flaky).black_box())
+    }
+    acc
+}
+
+priv fn median(mut samples: Vec<u64>) -> u64 {
+    samples.sort()
+    samples[samples.len() / 2]
+}
+
+/// Prints the median time per call, in nanoseconds with three decimals.
+priv fn report(name: str, workload: str, threads: u64, mut samples: Vec<u64>, calls: u64) needs { std.sys.Stdio } fails { std.sys.IoError } {
+    let ps = median(mut samples) * 1_000 / calls
+    let frac = ps % 1_000
+    let pad = if frac < 10 { "00" } else if frac < 100 { "0" } else { "" }
+    let line = "$name\t$workload\t$threads\t${ps / 1_000}.$pad$frac\n"
+    std.sys.Stdio.write_out(line)?
+}
+
+priv fn new_breaker(cooldown_ns: u64) -> breaker.Breaker {
+    let made = try breaker.Breaker.new(failure_threshold: THRESHOLD, cooldown_ns: cooldown_ns)
+    match move made {
+        .Ok(cb) => cb,
+        .Err(_) => new_breaker(cooldown_ns),
+    }
+}
+
+priv fn bench_breaker(workload: str, flaky: bool, open: bool) needs { std.sys.Clock, std.sys.Stdio } fails { std.sys.IoError } {
+    let cb = new_breaker(COOLDOWN_NS)
+    if open {
+        cb.trip()
+    }
+    let _ = run_breaker(cb, CALLS / 10, flaky)
+    let samples: Vec<u64> = []
+    for _ in 0..SAMPLES {
+        let start = std.perf.now_ns()
+        let _ = run_breaker(cb, CALLS, flaky).black_box()
+        samples.push(std.perf.now_ns() - start)
+    }
+    report("breaker", workload, 1, mut samples, CALLS)?
+}
+
+priv fn bench_locked(workload: str, flaky: bool, open: bool) needs { std.sys.Clock, std.sys.Stdio } fails { std.sys.IoError } {
+    let m = std.sync.Mutex.new(Locked { open, failures: 0, opened_at_ns: std.sys.Clock.now() })
+    let _ = run_locked(m, CALLS / 10, flaky)
+    let samples: Vec<u64> = []
+    for _ in 0..SAMPLES {
+        let start = std.perf.now_ns()
+        let _ = run_locked(m, CALLS, flaky).black_box()
+        samples.push(std.perf.now_ns() - start)
+    }
+    let _ = std.sync.Mutex.into_inner(move m)
+    report("locked", workload, 1, mut samples, CALLS)?
+}
+
+priv fn bench_breaker_shared(workload: str, flaky: bool) needs { std.sys.Clock, std.sys.Stdio, std.tasks.Tasks } fails { std.sys.IoError } {
+    let cb = new_breaker(COOLDOWN_NS)
+    let samples: Vec<u64> = []
+    for _ in 0..SAMPLES {
+        let start = std.perf.now_ns()
+        std.tasks.for_n_unordered(THREADS, THREADS) { _t =>
+            let _ = run_breaker(cb, CALLS_PER_THREAD, flaky).black_box()
+        }
+        samples.push(std.perf.now_ns() - start)
+    }
+    report("breaker", workload, THREADS, mut samples, CALLS_PER_THREAD * THREADS)?
+}
+
+priv fn bench_locked_shared(workload: str, flaky: bool) needs { std.sys.Clock, std.sys.Stdio, std.tasks.Tasks } fails { std.sys.IoError } {
+    let m = std.sync.Mutex.new(Locked { open: false, failures: 0, opened_at_ns: 0 })
+    let samples: Vec<u64> = []
+    for _ in 0..SAMPLES {
+        let start = std.perf.now_ns()
+        std.tasks.for_n_unordered(THREADS, THREADS) { _t =>
+            let _ = run_locked(m, CALLS_PER_THREAD, flaky).black_box()
+        }
+        samples.push(std.perf.now_ns() - start)
+    }
+    let _ = std.sync.Mutex.into_inner(move m)
+    report("locked", workload, THREADS, mut samples, CALLS_PER_THREAD * THREADS)?
+}
+
+/// FNV-1a over `buf`, seeded so that no compiler can hoist it out of the request loop.
+@inline
+@overflow(wrap)
+priv fn fnv1a(buf: [u8], seed: u64) -> u64 {
+    let hash: u64 = 0xcbf29ce484222325 ^ seed
+    for byte in buf {
+        hash = (hash ^ byte.to_u64()) * 0x00000100000001b3
+    }
+    hash
+}
+
+/// The dependency of the outage scenario: it hashes 256 bytes, and it is down for the last
+/// 20 ms of every 100 ms.
+@inline
+priv fn dependency(buf: [u8], now_ns: u64) -> Result<u64, Down> {
+    let hash = fnv1a(buf, now_ns)
+    if (now_ns / 1_000_000) % 100 >= 80 {
+        .Err(Down {})
+    } else {
+        .Ok(hash)
+    }
+}
+
+/// One thread of the outage scenario. `guarded` picks between `cb` and no breaker at all.
+priv fn outage_worker(
+    cb: breaker.Breaker,
+    guarded: bool,
+    thread: u64,
+    base_ns: u64,
+    totals: [std.sync.Atomic<u64>],
+) needs { std.sys.Clock } {
+    let buf = Vec.filled<u8>(256, (thread + 1).to_u8())
+    let ok: u64 = 0
+    let failed: u64 = 0
+    let rejected: u64 = 0
+    let acc: u64 = 0
+    while true {
+        let now = std.perf.now_ns() - base_ns
+        if now >= OUTAGE_NS {
+            break
+        }
+        let outcome: Result<u64, Down> = if guarded {
+            try { cb.call() { dependency(buf, now) }? } catch {
+                breaker.Rejected { .. } => {
+                    rejected += 1
+                    continue
+                },
+            }
+        } else {
+            dependency(buf, now)
+        }
+        if outcome is .Ok(v) {
+            ok += 1
+            acc = acc.wrapping_add(v)
+        } else {
+            failed += 1
+        }
+    }
+    let _ = acc.black_box()
+    let _ = totals[0].fetch_add(ok, std.sync.Ordering.AcqRel)
+    let _ = totals[1].fetch_add(failed, std.sync.Ordering.AcqRel)
+    let _ = totals[2].fetch_add(rejected, std.sync.Ordering.AcqRel)
+}
+
+priv fn outage(name: str, guarded: bool) needs { std.sys.Clock, std.sys.Stdio, std.tasks.Tasks } fails { std.sys.IoError } {
+    let cb = new_breaker(OUTAGE_COOLDOWN_NS)
+    let totals = std.Vec.zeroed_atomic_u64(3)
+    let base_ns = std.perf.now_ns()
+    std.tasks.for_n_unordered(THREADS, THREADS) { thread =>
+        outage_worker(cb, guarded, thread, base_ns, totals)
+    }
+    let ok = totals[0].load(std.sync.Ordering.Acquire)
+    let failed = totals[1].load(std.sync.Ordering.Acquire)
+    let rejected = totals[2].load(std.sync.Ordering.Acquire)
+    let line = "$name\toutage\t$THREADS\t$ok\t$failed\t$rejected\n"
+    std.sys.Stdio.write_out(line)?
+}
+
+pub fn main() fails { std.sys.IoError } {
+    provide { std.sys.Host, std.tasks.PoolTasks } {
+        bench_breaker("closed", false, false)?
+        bench_breaker("flaky", true, false)?
+        bench_breaker("open", false, true)?
+        bench_breaker_shared("closed", false)?
+        bench_breaker_shared("flaky", true)?
+        bench_locked("closed", false, false)?
+        bench_locked("flaky", true, false)?
+        bench_locked("open", false, true)?
+        bench_locked_shared("closed", false)?
+        bench_locked_shared("flaky", true)?
+        for _ in 0..OUTAGE_RUNS {
+            outage("breaker", true)?
+            outage("blood-none", false)?
+        }
+    }
+}

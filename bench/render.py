@@ -1,0 +1,177 @@
+#!/usr/bin/env python3
+"""Writes the numbers in results/raw.tsv into docs/index.html and the two READMEs.
+
+Each target has `<!-- bench:NAME:begin -->` and `<!-- bench:NAME:end -->` markers, and this
+script replaces what is between them. Run it after `./run.sh`.
+"""
+import collections
+import pathlib
+import re
+import statistics
+
+HERE = pathlib.Path(__file__).resolve().parent
+OUTAGE_SECONDS = 2
+OUTAGES = 20
+
+WORKLOADS = [
+    ("closed", "1", "closed", "1 thread"),
+    ("flaky", "1", "1 in 10 fails", "1 thread"),
+    ("open", "1", "open, rejecting", "1 thread"),
+    ("closed", "8", "closed", "8 threads"),
+    ("flaky", "8", "1 in 10 fails", "8 threads"),
+]
+RIVALS = [
+    ("failsafe", "failsafe", "failsafe 1.3 (Rust)"),
+    ("gobreaker", "gobreaker", "gobreaker 2.4 (Go)"),
+    ("rust-port", "rust port", "the same design in Rust"),
+    ("locked", "mutex", "the same logic behind a Blood Mutex"),
+]
+OUTAGE_ROWS = [
+    ("breaker", "breaker", "Blood", True),
+    ("rust-port", "rust port", "Rust", False),
+    ("failsafe", "failsafe", "Rust", False),
+    ("gobreaker", "gobreaker", "Go", False),
+    ("blood-none", "no breaker", "Blood", False),
+    ("rust-none", "no breaker", "Rust", False),
+    ("go-none", "no breaker", "Go", False),
+]
+
+
+def load():
+    micro, outage = {}, collections.defaultdict(list)
+    for line in (HERE / "results" / "raw.tsv").read_text().splitlines():
+        f = line.split("\t")
+        if f[1] == "outage":
+            outage[f[0]].append(tuple(int(x) for x in f[3:6]))
+        else:
+            micro[(f[0], f[1], f[2])] = float(f[3])
+    medians = {k: tuple(statistics.median(col) for col in zip(*v)) for k, v in outage.items()}
+    return micro, medians
+
+
+def ns(x):
+    return f"{x:.2f} ns" if x < 10 else f"{x:.1f} ns" if x < 100 else f"{x:,.0f} ns"
+
+
+def times(x):
+    return f"{x:.1f}×" if x < 10 else f"{x:,.0f}×"
+
+
+def ratio(ours, rival):
+    if rival >= ours * 1.05:
+        return f"{times(rival / ours)} faster", ""
+    if ours >= rival * 1.05:
+        return f"{times(ours / rival)} slower", " slower"
+    return "the same", " slower"
+
+
+def millions(x):
+    return f"{x / 1e6:.1f} M"
+
+
+def chart(micro):
+    out = ['  <div class="wide tabs">']
+    for i, (key, _, _) in enumerate(RIVALS):
+        out.append(f'    <input type="radio" name="rival" id="rival-{key}"{" checked" if i == 0 else ""}>')
+    out.append('    <nav class="tabbar" aria-label="Compared with">')
+    for key, tab, _ in RIVALS:
+        out.append(f'      <label for="rival-{key}">{tab}</label>')
+    out.append("    </nav>")
+    for key, tab, full in RIVALS:
+        out.append('    <section class="panel">')
+        out.append('      <div class="chart" role="table" aria-label="Time per guarded call, breaker against ' + full + '">')
+        out.append('        <span class="h">time per call</span><span class="h ours">breaker</span>'
+                   f'<span class="h"></span><span class="h n">breaker</span><span class="h n">{tab}</span>')
+        for work, threads, label, where in WORKLOADS:
+            ours, rival = micro[("breaker", work, threads)], micro[(key, work, threads)]
+            top = max(ours, rival)
+            text, cls = ratio(ours, rival)
+            tip = f"breaker {ns(ours)}, {tab} {ns(rival)} per call"
+            out.append(
+                f'        <span class="what" title="{tip}">{label}, {where}</span>'
+                f'<span class="bars" title="{tip}"><i class="ours" style="width:{ours / top * 100:.2f}%"></i>'
+                f'<i class="rival" style="width:{rival / top * 100:.2f}%"></i></span>'
+                f'<span class="ratio{cls}">{text}</span>'
+                f'<span class="n" data-who="breaker">{ns(ours)}</span>'
+                f'<span class="n rival" data-who="{tab}">{ns(rival)}</span>')
+        out.append("      </div>")
+        out.append(f'      <p class="legend"><span><i class="ours"></i>breaker</span><span><i class="rival"></i>{full}</span>'
+                   "<span>median of 15 runs. bars are scaled within each row. shorter is better.</span></p>")
+        out.append("    </section>")
+    out.append("  </div>")
+    return "\n".join(out)
+
+
+def lead(micro):
+    ours = micro[("breaker", "closed", "1")]
+    failsafe = micro[("failsafe", "closed", "1")]
+    gobreaker = micro[("gobreaker", "closed", "1")]
+    return (f'    <p class="say"><span class="stamp">{ns(ours)}</span> per guarded call on a closed breaker. '
+            f'failsafe takes <strong>{times(failsafe / ours)}</strong> as long, '
+            f'gobreaker <strong>{times(gobreaker / ours)}</strong>.</p>')
+
+
+def outage_html(medians):
+    out = ['  <div class="wide scroll narrow">', '    <table class="lower">',
+           "      <thead><tr><th>breaker</th><th class=\"n\">calls served / s</th>"
+           "<th class=\"n\">failed per outage</th></tr></thead>", "      <tbody>"]
+    for key, name, lang, ours in OUTAGE_ROWS:
+        ok, failed, _ = medians[key]
+        row = (f"<th>{name} <span class=\"dim\">{lang}</span></th><td class=\"n\">{millions(ok / OUTAGE_SECONDS)}</td>"
+               f"<td class=\"n\">{failed / OUTAGES:,.0f}</td>")
+        cls = ' class="ours"' if ours else ""
+        out.append(f"        <tr{cls}>{row}</tr>")
+    out += ["      </tbody>", "    </table>", "  </div>"]
+    return "\n".join(out)
+
+
+def markdown(micro, medians):
+    impls = ["breaker", "rust-port", "locked", "failsafe", "gobreaker"]
+    head = ["Workload", "Threads", "breaker (Blood)", "Rust port", "Blood mutex", "failsafe", "gobreaker"]
+    lines = ["| " + " | ".join(head) + " |", "|---|---|" + "---:|" * len(impls)]
+    for work, threads, label, _ in WORKLOADS:
+        cells = [ns(micro[(i, work, threads)]) for i in impls]
+        lines.append(f"| {label.capitalize()} | {threads} | " + " | ".join(cells) + " |")
+    lines += ["", "| Outage scenario | Language | Calls served / s | Failed calls per outage |", "|---|---|---:|---:|"]
+    for key, name, lang, _ in OUTAGE_ROWS:
+        ok, failed, _ = medians[key]
+        lines.append(f"| {name} | {lang} | {millions(ok / OUTAGE_SECONDS)} | {failed / OUTAGES:,.0f} |")
+    return "\n".join(lines)
+
+
+def readme(micro, medians):
+    impls = ["breaker", "failsafe", "gobreaker"]
+    rows = [("closed", "1"), ("open", "1"), ("closed", "8")]
+    labels = {(w, t): f"{label.capitalize()}, {where}" for w, t, label, where in WORKLOADS}
+    lines = ["| Time per guarded call | breaker | failsafe (Rust) | gobreaker (Go) |", "|---|---:|---:|---:|"]
+    for work, threads in rows:
+        cells = [ns(micro[(i, work, threads)]) for i in impls]
+        lines.append(f"| {labels[(work, threads)]} | " + " | ".join(cells) + " |")
+    served = [millions(medians[i][0] / OUTAGE_SECONDS) for i in impls]
+    lines += ["", f"Apple M1 Pro, medians of 15 runs. The same design ported to Rust takes "
+              f"{ns(micro[('rust-port', 'closed', '1')])} on the closed path, so the gap is the design and not the language.",
+              "", f"With 8 threads sharing one breaker through 20 short outages, breaker serves {served[0]} calls a second, "
+              f"failsafe {served[1]} and gobreaker {served[2]}."]
+    return "\n".join(lines)
+
+
+def fill(path, blocks):
+    text = path.read_text()
+    for name, body in blocks.items():
+        pattern = re.compile(rf"(<!-- bench:{name}:begin -->\n).*?(<!-- bench:{name}:end -->)", re.S)
+        text, count = pattern.subn(lambda m: m.group(1) + body + "\n" + m.group(2), text)
+        if count != 1:
+            raise SystemExit(f"{path}: expected one bench:{name} block, found {count}")
+    path.write_text(text)
+
+
+def main():
+    micro, medians = load()
+    fill(HERE.parent / "docs" / "index.html",
+         {"lead": lead(micro), "chart": chart(micro), "outage": outage_html(medians)})
+    fill(HERE / "README.md", {"tables": markdown(micro, medians)})
+    fill(HERE.parent / "README.md", {"readme": readme(micro, medians)})
+
+
+if __name__ == "__main__":
+    main()

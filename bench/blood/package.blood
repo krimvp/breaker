@@ -1,0 +1,7 @@
+/// Benchmarks for `breaker`, kept out of the library so it stays `caps: []`.
+Package {
+    name: "breaker.bench"
+    entry: "breaker.bench.main"
+    caps: [.Clock, .Scheduler, .Stdio]
+    deps: [Dep { name: "breaker", source: .Path { path: "../.." } }]
+}
