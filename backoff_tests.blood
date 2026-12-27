@@ -1,0 +1,220 @@
+/// Tests for the cooldown that grows after failed probes (`cooldown_max_ns`) and for the
+/// counters of `Breaker.stats`.
+namespace breaker
+
+/// Admits the probe a breaker allows at `now_ns` and reports it as failed.
+priv fn fail_probe(b: Breaker, now_ns: u64) needs { std.test.Asserts } {
+    let p = admit_at(b, now_ns)
+    assert p.is_probe()
+    b.record_failure_at(move p, now_ns)
+}
+
+test "Breaker.new names a cooldown_max_ns that can't work" {
+    assert (try Breaker.new(cooldown_ns: 100, cooldown_max_ns: 99)).err() == .Some(ConfigError.CooldownMax)
+    // Doubling nothing stays nothing.
+    assert (try Breaker.new(cooldown_ns: 0, cooldown_max_ns: 100)).err() == .Some(ConfigError.CooldownMax)
+    let level = Breaker.new(cooldown_ns: 100, cooldown_max_ns: 100)?
+    assert level.state() == State.Closed
+    let top = Breaker.new(cooldown_ns: 1, cooldown_max_ns: std.u64.MAX)?
+    assert top.config().cooldown_max_ns == std.u64.MAX
+}
+
+test "the cooldown doubles after each failed probe, up to cooldown_max_ns" {
+    let b = Breaker.new(failure_threshold: 1, cooldown_ns: 100, cooldown_max_ns: 450)?
+    fail_calls(b, 1, 0)
+    assert b.retry_after_at(0) == 100
+    assert rejection_at(b, 99) == .Some(Rejected { state: State.Open, retry_after_ns: 1 })
+
+    fail_probe(b, 100)
+    assert b.retry_after_at(100) == 200
+    assert rejection_at(b, 299) == .Some(Rejected { state: State.Open, retry_after_ns: 1 })
+
+    fail_probe(b, 300)
+    assert b.retry_after_at(300) == 400
+    // 800 is past the maximum.
+    fail_probe(b, 700)
+    assert b.retry_after_at(700) == 450
+    fail_probe(b, 1_150)
+    assert b.retry_after_at(1_150) == 450
+    assert rejection_at(b, 1_599) == .Some(Rejected { state: State.Open, retry_after_ns: 1 })
+    assert rejection_at(b, 1_600) == .None
+}
+
+test "the cooldown goes back to cooldown_ns once the breaker closes" {
+    let b = Breaker.new(failure_threshold: 1, cooldown_ns: 100, cooldown_max_ns: 10_000)?
+    fail_calls(b, 1, 0)
+    fail_probe(b, 100)
+    fail_probe(b, 300)
+    assert b.retry_after_at(300) == 400
+    pass_call(b, 700, 701)
+    assert b.state() == State.Closed
+
+    fail_calls(b, 1, 800)
+    assert b.retry_after_at(800) == 100
+    fail_probe(b, 900)
+    assert b.retry_after_at(900) == 200
+
+    b.reset()
+    b.trip_at(1_000)
+    assert b.retry_after_at(1_000) == 100
+    // Tripping an open breaker keeps the wait it has, and reopening from half-open doubles it,
+    // by hand as well.
+    b.trip_at(1_050)
+    assert b.retry_after_at(1_050) == 50
+    let probe = admit_at(b, 1_100)
+    b.trip_at(1_100)
+    assert b.retry_after_at(1_100) == 200
+    b.cancel(move probe)
+}
+
+test "probes that time out grow the cooldown, and the rejection says how long" {
+    let b = Breaker.new(failure_threshold: 1, cooldown_ns: 100, cooldown_max_ns: 1_000, probe_timeout_ns: 5)?
+    fail_calls(b, 1, 0)
+    let stuck = admit_at(b, 100)
+    assert rejection_at(b, 105) == .Some(Rejected { state: State.Open, retry_after_ns: 200 })
+    assert b.retry_after_at(105) == 200
+    b.cancel(move stuck)
+}
+
+test "without cooldown_max_ns the cooldown stays the same" {
+    let b = Breaker.new(failure_threshold: 1, cooldown_ns: 100)?
+    fail_calls(b, 1, 0)
+    fail_probe(b, 100)
+    fail_probe(b, 200)
+    fail_probe(b, 300)
+    assert b.retry_after_at(300) == 100
+}
+
+test "the cooldown grows to the largest timestamps without overflowing" {
+    let half = std.u64.MAX / 2
+    let b = Breaker.new(failure_threshold: 1, cooldown_ns: half - 1, cooldown_max_ns: std.u64.MAX)?
+    b.trip_at(0)
+    fail_probe(b, half - 1)
+    // Twice `half - 1`. The time it ends is past the largest timestamp, so it never does.
+    assert b.wait_ns.load(std.sync.Ordering.Acquire) == std.u64.MAX - 3
+    assert b.retry_after_at(half - 1) == std.u64.MAX - (half - 1)
+    assert rejection_at(b, std.u64.MAX - 1).is_some()
+    fail_probe(b, std.u64.MAX)
+    // Twice that is past the maximum.
+    assert b.wait_ns.load(std.sync.Ordering.Acquire) == std.u64.MAX
+    assert b.state() == State.Open
+}
+
+test "stats counts rejected calls and the times the breaker opened" {
+    let b = Breaker.new(failure_threshold: 2, cooldown_ns: 100)?
+    assert b.stats() == Stats { rejected: 0, opened: 0 }
+    pass_calls(b, 3, 0)
+    fail_calls(b, 1, 0)
+    assert b.stats() == Stats { rejected: 0, opened: 0 }
+    fail_calls(b, 1, 0)
+    assert b.stats() == Stats { rejected: 0, opened: 1 }
+
+    assert rejection_at(b, 10).is_some()
+    assert rejection_at(b, 20).is_some()
+    assert b.stats() == Stats { rejected: 2, opened: 1 }
+
+    // Half-open with its one slot taken rejects too. A cancelled probe is no rejection.
+    let probe = admit_at(b, 100)
+    assert rejection_at(b, 101) == .Some(Rejected { state: State.HalfOpen, retry_after_ns: 0 })
+    assert b.stats() == Stats { rejected: 3, opened: 1 }
+    b.record_failure_at(move probe, 102)
+    assert b.stats() == Stats { rejected: 3, opened: 2 }
+
+    // Tripping an open breaker opens nothing. Closing doesn't clear the counts.
+    b.trip_at(150)
+    assert b.stats() == Stats { rejected: 3, opened: 2 }
+    b.reset()
+    assert b.stats() == Stats { rejected: 3, opened: 2 }
+    b.trip_at(200)
+    assert b.stats() == Stats { rejected: 3, opened: 3 }
+}
+
+test "stats counts the rejection of the call that found the probes timed out" {
+    let b = Breaker.new(failure_threshold: 1, cooldown_ns: 100, probe_timeout_ns: 5)?
+    b.trip_at(0)
+    let stuck = admit_at(b, 100)
+    assert rejection_at(b, 104) == .Some(Rejected { state: State.HalfOpen, retry_after_ns: 0 })
+    assert b.stats() == Stats { rejected: 1, opened: 1 }
+    assert rejection_at(b, 105) == .Some(Rejected { state: State.Open, retry_after_ns: 100 })
+    assert b.stats() == Stats { rejected: 2, opened: 2 }
+    b.cancel(move stuck)
+}
+
+test "Breaker.call counts the calls it didn't run" {
+    provide { std.sys.Clock.Test } {
+        let b = Breaker.new(failure_threshold: 1, cooldown_ns: 100)?
+        let bad: Result<u64, Boom> = b.call() { .Err(Boom { code: 1 }) }?
+        assert bad.is_err()
+        let runs: u64 = 0
+        for _ in 0..4u64 {
+            let ran = try {
+                let _: Result<u64, Boom> = b.call() { runs += 1; .Ok(1) }?
+                1u64
+            } catch {
+                Rejected { .. } => 0u64
+            }
+            assert ran == 0
+        }
+        assert runs == 0
+        assert b.stats() == Stats { rejected: 4, opened: 1 }
+    }
+}
+
+@budget(max_heap_allocs: 0)
+priv fn backoff_zero_alloc(rounds: u64) -> u64 needs { std.test.Asserts } fails { ConfigError } {
+    let total: u64 = 0
+    for i in 0..rounds {
+        let b = Breaker.new(failure_threshold: 1, cooldown_ns: 10, cooldown_max_ns: 25)?
+        fail_calls(b, 1, i)
+        fail_probe(b, i + 10)
+        if rejection_at(b, i + 29) is .Some(_) {
+            fail_probe(b, i + 30)
+        }
+        let stats = b.stats()
+        total += stats.rejected + stats.opened + b.retry_after_at(i + 30)
+    }
+    total
+}
+
+test "the growing cooldown and the counters allocate nothing" {
+    // One rejection, three opens, and a wait of 25 a round.
+    assert backoff_zero_alloc(5_000)? == 5_000 * 29
+}
+
+test "concurrent callers keep the counters exact and the cooldown within its bounds" {
+    // One failure opens it, so it opens however the threads happen to take turns.
+    let b = Breaker.new(
+        failure_threshold: 1,
+        cooldown_ns: 500,
+        cooldown_max_ns: 6_000,
+        probes: 2,
+        success_threshold: 2,
+        probe_timeout_ns: 300,
+    )?
+    let clock = std.sync.Atomic.new<u64>(0)
+    let same = std.sync.Atomic.new<u64>(0)
+    let admitted = std.sync.Atomic.new<u64>(0)
+    let rounds: u64 = 30_000
+    let opened: u64 = provide { std.tasks.PoolTasks } {
+        scope {
+            let f1 = fork { moving_hammer(b, clock, same, admitted, 0, rounds) }
+            let f2 = fork { moving_hammer(b, clock, same, admitted, 1, rounds) }
+            let f3 = fork { moving_hammer(b, clock, same, admitted, 2, rounds) }
+            let f4 = fork { moving_hammer(b, clock, same, admitted, 3, rounds) }
+            std.tasks.Task.join_ok(move f1) + std.tasks.Task.join_ok(move f2)
+                + std.tasks.Task.join_ok(move f3) + std.tasks.Task.join_ok(move f4)
+        }
+    }
+    assert same.load(std.sync.Ordering.Acquire) == 0
+    let ran = admitted.load(std.sync.Ordering.Acquire)
+    let stats = b.stats()
+    // Every call was either admitted or counted as rejected.
+    assert ran > 0 && stats.rejected > 0
+    assert ran + stats.rejected == rounds * 4
+    // Each reported change to open was an opening. Folded reports can hide some.
+    assert opened > 10
+    assert stats.opened >= opened
+    // The wait is `cooldown_ns` doubled some number of times, or the maximum.
+    let wait = b.wait_ns.load(std.sync.Ordering.Acquire)
+    assert wait == 500 || wait == 1_000 || wait == 2_000 || wait == 4_000 || wait == 6_000
+}

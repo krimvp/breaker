@@ -18,8 +18,12 @@ const (
 	threads        = 8
 	callsPerThread = 1_000_000
 	threshold      = 5
-	outageRuns     = 5
-	outageNs       = 2_000_000_000
+	// A run of failures no workload reaches. With several threads failing one call in ten,
+	// five failures do line up in a row sooner or later, and a breaker that opened would
+	// time rejections for the rest of the run.
+	never      = 1_000_000_000
+	outageRuns = 5
+	outageNs   = 2_000_000_000
 )
 
 var errDown = errors.New("down")
@@ -57,7 +61,7 @@ func (bare) call(op func() (uint64, error)) (uint64, int) {
 	return v, 0
 }
 
-func newGobreaker(cooldown time.Duration) gobreakerGuard {
+func newGobreaker(threshold uint32, cooldown time.Duration) gobreakerGuard {
 	return gobreakerGuard{gobreaker.NewCircuitBreaker[uint64](gobreaker.Settings{
 		MaxRequests: 1,
 		Timeout:     cooldown,
@@ -115,7 +119,10 @@ func bench(workload string, g gobreakerGuard, flaky, open bool) {
 	report("gobreaker", workload, 1, took, calls)
 }
 
-func benchShared(workload string, g gobreakerGuard, flaky bool) {
+func benchShared(workload string, g gobreakerGuard, flaky, open bool) {
+	if open {
+		trip(g)
+	}
 	took := make([]int64, 0, samples)
 	for s := 0; s < samples; s++ {
 		var wg sync.WaitGroup
@@ -186,15 +193,16 @@ func outage(name string, g guard) {
 }
 
 func main() {
-	bench("closed", newGobreaker(time.Hour), false, false)
-	bench("flaky", newGobreaker(time.Hour), true, false)
-	bench("open", newGobreaker(time.Hour), false, true)
-	benchShared("closed", newGobreaker(time.Hour), false)
-	benchShared("flaky", newGobreaker(time.Hour), true)
+	bench("closed", newGobreaker(threshold, time.Hour), false, false)
+	bench("flaky", newGobreaker(threshold, time.Hour), true, false)
+	bench("open", newGobreaker(threshold, time.Hour), false, true)
+	benchShared("closed", newGobreaker(threshold, time.Hour), false, false)
+	benchShared("flaky", newGobreaker(never, time.Hour), true, false)
+	benchShared("open", newGobreaker(threshold, time.Hour), false, true)
 	bench("rate", newGobreakerRate(), true, false)
-	benchShared("rate", newGobreakerRate(), true)
+	benchShared("rate", newGobreakerRate(), true, false)
 	for r := 0; r < outageRuns; r++ {
-		outage("gobreaker", newGobreaker(time.Millisecond))
+		outage("gobreaker", newGobreaker(threshold, time.Millisecond))
 		outage("go-none", bare{})
 	}
 }

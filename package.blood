@@ -4,7 +4,7 @@
 /// slow calls and probes that hang, and tells a stored watcher about each change of state.
 Package {
     name: "breaker"
-    version: "0.3.0"
+    version: "0.1.0"
     caps: []
     test_caps: [.Clock, .Scheduler]
 }

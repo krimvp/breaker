@@ -7,7 +7,8 @@
 /// - Closed: every call is admitted. `failure_threshold` failures in a row open the breaker,
 ///   or a `failure_rate` over a sliding window: the last `window_ns` nanoseconds, or the last
 ///   `window_calls` calls.
-/// - Open: every call is rejected until `cooldown_ns` has passed since it opened.
+/// - Open: every call is rejected until `cooldown_ns` has passed since it opened. With
+///   `cooldown_max_ns` set, that wait doubles each time a probe fails, up to the maximum.
 /// - Half-open: at most `probes` calls run at once. `success_threshold` successes close the
 ///   breaker again; one failure reopens it and restarts the cooldown.
 ///
@@ -21,7 +22,7 @@
 /// [[Breaker.record_failure]] or [[Breaker.cancel]]. [[Breaker.call]] does all of that around
 /// one closure.
 ///
-/// The state lives inline in eight `std.sync.Atomic<u64>` words, so a `Breaker` owns no heap
+/// The state lives inline in eleven `std.sync.Atomic<u64>` words, so a `Breaker` owns no heap
 /// bytes and no descriptors, and every borrow (across `fork`, or through
 /// `std.sync.Shared.new(breaker)` when it has to escape) sees the same state. Each transition
 /// is one compare-and-swap on the state word. Every change of state starts a new epoch, and a
@@ -43,7 +44,7 @@ pub const MAX_MIN_CALLS: u32 = 100_000
 pub const MAX_WINDOW_CALLS: u32 = 100_000
 
 /// Settings of a [[Breaker]].
-@derive(Copy, Eq, Show)
+@derive(Eq, Show)
 pub struct Config {
     /// Failures in a row, while closed, that open the breaker. `1..=MAX_FAILURE_THRESHOLD`.
     /// Not used when `window_ns` or `window_calls` is set.
@@ -51,6 +52,11 @@ pub struct Config {
     /// How long the breaker stays open before it admits the first probe, in nanoseconds.
     /// `0` lets the next call probe at once.
     pub cooldown_ns: u64 = 30_000_000_000,
+    /// The longest the breaker stays open. When set, the wait starts at `cooldown_ns` and
+    /// doubles each time the breaker reopens from half-open, up to this, and goes back to
+    /// `cooldown_ns` once the breaker closes. It must be at least `cooldown_ns`, which must
+    /// not be `0`. `0`, the default, keeps the wait at `cooldown_ns`.
+    pub cooldown_max_ns: u64 = 0,
     /// Probes that may run at the same time while half-open. `1..=MAX_PROBES`.
     pub probes: u32 = 1,
     /// Probe successes that close the breaker again. `1..=MAX_PROBES`.
@@ -97,6 +103,8 @@ pub enum ConfigError {
     WindowCalls,
     /// `slow_call_rate` is above `100`, or set without `slow_call_ns` or without a window.
     SlowCallRate,
+    /// `cooldown_max_ns` is below `cooldown_ns`, or set while `cooldown_ns` is `0`.
+    CooldownMax,
 }
 
 /// What a [[Breaker]] is doing with calls.
@@ -141,6 +149,15 @@ pub struct Window {
     pub slow: u64 = 0,
 }
 
+/// What a breaker has counted since it was made, as [[Breaker.stats]] reports it.
+@derive(Copy, Eq, Show)
+pub struct Stats {
+    /// Calls it didn't admit.
+    pub rejected: u64,
+    /// Times it opened, from closed or from half-open, by itself or by [[Breaker.trip_at]].
+    pub opened: u64,
+}
+
 // What a pair of window words holds: the calls, and those of them that were flagged as
 // failed, or as slow.
 @derive(Copy)
@@ -161,11 +178,14 @@ pub linear struct Permit {
 @inline
 pub fn Permit.is_probe(p: Permit) -> bool { p.probe }
 
-/// Thread-safe circuit breaker with its state inline in eight atomics.
+/// Thread-safe circuit breaker with its state inline in eleven atomics.
 pub struct Breaker {
     priv word: std.sync.Atomic<u64>,
     priv opened_at_ns: std.sync.Atomic<u64>,
     priv probed_at_ns: std.sync.Atomic<u64>,
+    // How long the open period lasts, when `cooldown_max_ns` lets it grow. Like
+    // `opened_at_ns`, it is written only by the thread that is opening the breaker.
+    priv wait_ns: std.sync.Atomic<u64>,
     priv reported: std.sync.Atomic<u64>,
     priv config: Config,
     // Rate mode writes the window on every call. The gap keeps it off the cache lines of
@@ -174,6 +194,8 @@ pub struct Breaker {
     // Two pairs of window words, each a current window and the one before it: failures at
     // `FAILED`, and slow calls at `SLOW` when `slow_call_rate` is set.
     priv windows: [std.sync.Atomic<u64>; 4],
+    priv rejected: std.sync.Atomic<u64>,
+    priv opened: std.sync.Atomic<u64>,
 }
 
 // The state word is `tag:2 | timed:1 | epoch:29 | payload:32`. The payload is the run of
@@ -507,10 +529,38 @@ priv fn open_from(b: Breaker, cur: u64, now_ns: u64) -> (u64, bool) {
         std.sync.Ordering.Acquire,
     )
     if won {
+        let max_ns = b.config.cooldown_max_ns
+        if max_ns != 0 {
+            // Reopening from half-open doubles the wait of the open period before it.
+            let wait_ns = if cur >> 62 == TAG_HALF_OPEN {
+                let last = b.wait_ns.load(std.sync.Ordering.Acquire)
+                if last >= max_ns - last { max_ns } else { last * 2 }
+            } else {
+                b.config.cooldown_ns
+            }
+            b.wait_ns.store(wait_ns, std.sync.Ordering.Release)
+        }
+        let _ = b.opened.fetch_add(1, std.sync.Ordering.AcqRel)
         b.opened_at_ns.store(now_ns, std.sync.Ordering.Release)
         b.word.store(pack(cur, TAG_OPEN, epoch, 0), std.sync.Ordering.Release)
     }
     (actual, won)
+}
+
+/// How long the open period `b` is in lasts.
+@inline
+priv fn cooldown_now(b: Breaker) -> u64 {
+    if b.config.cooldown_max_ns == 0 {
+        b.config.cooldown_ns
+    } else {
+        b.wait_ns.load(std.sync.Ordering.Acquire)
+    }
+}
+
+/// Counts a call that isn't admitted, and makes its [[Rejected]].
+priv fn refuse(b: Breaker, state: State, retry_after_ns: u64) -> Rejected {
+    let _ = b.rejected.fetch_add(1, std.sync.Ordering.AcqRel)
+    Rejected { state, retry_after_ns }
 }
 
 /// Creates a closed breaker. Fails with the [[ConfigError]] naming the first field of `config`
@@ -534,6 +584,9 @@ pub fn Breaker.new(config: Config) -> Breaker fails { ConfigError } {
     if config.window_calls > MAX_WINDOW_CALLS || (config.window_calls != 0 && config.window_ns != 0) {
         fail ConfigError.WindowCalls
     }
+    if config.cooldown_max_ns != 0 && (config.cooldown_ns == 0 || config.cooldown_max_ns < config.cooldown_ns) {
+        fail ConfigError.CooldownMax
+    }
     let window = config.window_ns | config.window_calls.to_u64()
     if config.slow_call_rate > 100 || (config.slow_call_rate != 0 && (config.slow_call_ns == 0 || window == 0)) {
         fail ConfigError.SlowCallRate
@@ -543,8 +596,9 @@ pub fn Breaker.new(config: Config) -> Breaker fails { ConfigError } {
         word: std.sync.Atomic.new<u64>(closed_word(timed, 0, 0)),
         opened_at_ns: std.sync.Atomic.new<u64>(0),
         probed_at_ns: std.sync.Atomic.new<u64>(0),
+        wait_ns: std.sync.Atomic.new<u64>(config.cooldown_ns),
         reported: std.sync.Atomic.new<u64>(0),
-        config,
+        config: config.clone(),
         gap: [0, 0, 0, 0, 0, 0, 0],
         windows: [
             std.sync.Atomic.new<u64>(0),
@@ -552,12 +606,22 @@ pub fn Breaker.new(config: Config) -> Breaker fails { ConfigError } {
             std.sync.Atomic.new<u64>(0),
             std.sync.Atomic.new<u64>(0),
         ],
+        rejected: std.sync.Atomic.new<u64>(0),
+        opened: std.sync.Atomic.new<u64>(0),
     }
 }
 
 /// The settings `b` was created with.
 @inline
-pub fn Breaker.config(b: Breaker) -> Config { b.config }
+pub fn Breaker.config(b: Breaker) -> Config { b.config.clone() }
+
+/// What `b` has counted since it was made. [[Breaker.reset]] doesn't clear it.
+pub fn Breaker.stats(b: Breaker) -> Stats {
+    Stats {
+        rejected: b.rejected.load(std.sync.Ordering.Acquire),
+        opened: b.opened.load(std.sync.Ordering.Acquire),
+    }
+}
 
 /// The stored state of `b`. An open breaker turns half-open on the first
 /// [[Breaker.acquire]] after its cooldown, not on its own, so this still says `Open` until
@@ -645,7 +709,7 @@ pub fn Breaker.on_change(b: Breaker, hook: Change -> ()) {
 }
 
 /// Nanoseconds from `now_ns` until an open `b` admits a probe; `0` when it already would,
-/// and in the other states.
+/// and in the other states. With `cooldown_max_ns` set, it counts the wait as it has grown.
 pub fn Breaker.retry_after_at(b: Breaker, now_ns: u64) -> u64 {
     loop (cur: u64 = b.word.load(std.sync.Ordering.Acquire)) {
         match phase_of(cur) {
@@ -654,11 +718,12 @@ pub fn Breaker.retry_after_at(b: Breaker, now_ns: u64) -> u64 {
             Phase.Opening => { break b.config.cooldown_ns },
             Phase.Open => {
                 let opened = b.opened_at_ns.load(std.sync.Ordering.Acquire)
+                let cooldown_ns = cooldown_now(b)
                 let seen = b.word.load(std.sync.Ordering.Acquire)
                 if seen != cur {
                     continue(seen)
                 }
-                let ready_at = std.u64.saturating_add(opened, b.config.cooldown_ns)
+                let ready_at = std.u64.saturating_add(opened, cooldown_ns)
                 break std.u64.saturating_sub(ready_at, now_ns)
             },
         }
@@ -679,24 +744,30 @@ pub fn Breaker.retry_after(b: Breaker) -> u64 needs { std.sys.Clock } {
 ///
 /// With `probe_timeout_ns` set, a half-open breaker whose slots have all been taken for that
 /// long reopens here: the probes count as failed and the cooldown starts at `now_ns`.
+///
+/// With `cooldown_max_ns` set, the wait while open is `cooldown_ns` after the breaker opens
+/// from closed, and twice the wait before it, up to the maximum, each time it reopens from
+/// half-open.
 pub fn Breaker.acquire_at(b: Breaker, now_ns: u64) -> Permit fails { Rejected } {
     loop (cur: u64 = b.word.load(std.sync.Ordering.Acquire)) {
         let epoch = epoch_of(cur)
         match phase_of(cur) {
             Phase.Closed { .. } => { break Permit { epoch, probe: false, started_ns: now_ns } },
             Phase.Opening => {
-                fail Rejected { state: State.Open, retry_after_ns: b.config.cooldown_ns }
+                fail refuse(b, State.Open, b.config.cooldown_ns)
             },
             Phase.Open => {
-                // `opened_at_ns` belongs to this epoch only if the word hasn't moved on.
+                // `opened_at_ns` and the wait belong to this epoch only if the word hasn't
+                // moved on.
                 let opened = b.opened_at_ns.load(std.sync.Ordering.Acquire)
+                let cooldown_ns = cooldown_now(b)
                 let seen = b.word.load(std.sync.Ordering.Acquire)
                 if seen != cur {
                     continue(seen)
                 }
-                let ready_at = std.u64.saturating_add(opened, b.config.cooldown_ns)
+                let ready_at = std.u64.saturating_add(opened, cooldown_ns)
                 if now_ns < ready_at {
-                    fail Rejected { state: State.Open, retry_after_ns: ready_at - now_ns }
+                    fail refuse(b, State.Open, ready_at - now_ns)
                 }
                 let probing = next_epoch(epoch)
                 // Stored before the swap, so whoever sees the slot taken sees a time that
@@ -717,7 +788,7 @@ pub fn Breaker.acquire_at(b: Breaker, now_ns: u64) -> Permit fails { Rejected } 
                 if in_flight >= b.config.probes.to_u64() {
                     let timeout_ns = b.config.probe_timeout_ns
                     if timeout_ns == 0 {
-                        fail Rejected { state: State.HalfOpen, retry_after_ns: 0 }
+                        fail refuse(b, State.HalfOpen, 0)
                     }
                     let probed = b.probed_at_ns.load(std.sync.Ordering.Acquire)
                     let seen = b.word.load(std.sync.Ordering.Acquire)
@@ -725,13 +796,13 @@ pub fn Breaker.acquire_at(b: Breaker, now_ns: u64) -> Permit fails { Rejected } 
                         continue(seen)
                     }
                     if now_ns < std.u64.saturating_add(probed, timeout_ns) {
-                        fail Rejected { state: State.HalfOpen, retry_after_ns: 0 }
+                        fail refuse(b, State.HalfOpen, 0)
                     }
                     // Every running probe is at least `timeout_ns` old. Their permits
                     // belong to this epoch, so they are ignored if they ever report.
                     let (actual, won) = open_from(b, cur, now_ns)
                     if won {
-                        fail Rejected { state: State.Open, retry_after_ns: b.config.cooldown_ns }
+                        fail refuse(b, State.Open, cooldown_now(b))
                     }
                     continue(actual)
                 }

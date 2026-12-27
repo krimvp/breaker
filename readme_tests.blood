@@ -148,3 +148,23 @@ test "README: store a watcher with the breaker" {
         assert w.breaker.state() == breaker.State.Open
     }
 }
+
+test "README: a wait that grows, and the counters" {
+    let b = breaker.Breaker.new(failure_threshold: 1, cooldown_ns: 1_000_000_000, cooldown_max_ns: 60_000_000_000)?
+    b.trip_at(0)
+    assert b.retry_after_at(0) == 1_000_000_000
+    let probe = b.acquire_at(1_000_000_000)?
+    b.record_failure_at(move probe, 1_000_000_000)
+    assert b.retry_after_at(1_000_000_000) == 2_000_000_000
+
+    let turned_away = try {
+        let p = b.acquire_at(1_500_000_000)?
+        b.cancel(move p)
+        false
+    } catch {
+        breaker.Rejected { .. } => true
+    }
+    assert turned_away
+    let seen = b.stats()
+    assert seen.rejected == 1 && seen.opened == 2
+}

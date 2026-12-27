@@ -1,69 +1,74 @@
-breaker	closed	1	1.868
-breaker	flaky	1	4.481
-breaker	open	1	14.863
-breaker	closed	8	0.395
-breaker	flaky	8	2.248
-breaker	rate	1	25.460
-breaker	rate	8	90.460
-breaker	calls	1	10.396
-breaker	calls	8	99.264
-breaker	watched	1	4.613
-locked	closed	1	25.286
-locked	flaky	1	25.227
-locked	open	1	31.077
-locked	closed	8	111.512
-locked	flaky	8	112.121
-breaker	outage	8	28868527	615	109570825
-blood-none	outage	8	28696582	7204736	0
-breaker	outage	8	29130922	618	111349567
-blood-none	outage	8	27959337	6966359	0
-breaker	outage	8	26356000	617	97502977
-blood-none	outage	8	26870438	6492768	0
-breaker	outage	8	27784963	614	104330981
-blood-none	outage	8	27057166	6705047	0
-breaker	outage	8	27441300	615	101329455
-blood-none	outage	8	28154484	7045699	0
-rust-port	closed	1	1.665
-rust-port	flaky	1	6.639
-rust-port	open	1	30.094
-rust-port	closed	8	0.339
-rust-port	flaky	8	3.928
-failsafe	closed	1	20.673
-failsafe	flaky	1	20.631
-failsafe	open	1	35.504
-failsafe	closed	8	55.351
-failsafe	flaky	8	51.193
-failsafe	rate	1	121.219
-failsafe	rate	8	254.119
-rust-port	outage	8	27655273	618	51157949
-failsafe	outage	8	3442406	1004	2344774
-rust-none	outage	8	27472329	6932159	0
-rust-port	outage	8	27646252	615	51374312
-failsafe	outage	8	3509191	944	2365568
-rust-none	outage	8	25025631	6256504	0
-rust-port	outage	8	26975861	618	51352925
-failsafe	outage	8	3599826	1009	2610258
-rust-none	outage	8	26117603	6501117	0
-rust-port	outage	8	27766955	613	50684447
-failsafe	outage	8	3487803	998	2430795
-rust-none	outage	8	24653236	6305753	0
-rust-port	outage	8	25650087	621	47823523
-failsafe	outage	8	3907777	994	2648933
-rust-none	outage	8	26612881	6656192	0
-gobreaker	closed	1	158.242
-gobreaker	flaky	1	159.010
-gobreaker	open	1	85.736
-gobreaker	closed	8	437.659
-gobreaker	flaky	8	436.499
-gobreaker	rate	1	161.354
-gobreaker	rate	8	444.346
-gobreaker	outage	8	1947071	546	1443320
-go-none	outage	8	24608264	6078056	0
-gobreaker	outage	8	1914932	528	1410609
-go-none	outage	8	22998651	5658014	0
-gobreaker	outage	8	1861912	536	1385964
-go-none	outage	8	23150260	5701924	0
-gobreaker	outage	8	1895181	542	1400985
-go-none	outage	8	24406409	6057381	0
-gobreaker	outage	8	1823930	549	1361924
-go-none	outage	8	24263627	6074427	0
+breaker	closed	1	1.863
+breaker	flaky	1	4.423
+breaker	open	1	18.955
+breaker	closed	8	0.260
+breaker	flaky	8	30.929
+breaker	open	8	55.749
+breaker	rate	1	25.073
+breaker	rate	8	87.665
+breaker	calls	1	10.364
+breaker	calls	8	94.692
+breaker	watched	1	4.610
+locked	closed	1	26.680
+locked	flaky	1	26.602
+locked	open	1	31.421
+locked	closed	8	117.905
+locked	flaky	8	117.966
+locked	open	8	127.979
+breaker	outage	8	29023621	618	5254292
+blood-none	outage	8	28422433	7076369	0
+breaker	outage	8	28453630	623	5239685
+blood-none	outage	8	28784674	7231110	0
+breaker	outage	8	28781098	609	5155976
+blood-none	outage	8	28330293	7135536	0
+breaker	outage	8	28256715	614	5306038
+blood-none	outage	8	27763958	6954110	0
+breaker	outage	8	27052625	611	5264388
+blood-none	outage	8	28178627	6979586	0
+rust-port	closed	1	1.668
+rust-port	flaky	1	6.588
+rust-port	open	1	29.958
+rust-port	closed	8	0.227
+rust-port	flaky	8	31.079
+rust-port	open	8	4.006
+failsafe	closed	1	20.691
+failsafe	flaky	1	20.699
+failsafe	open	1	35.454
+failsafe	closed	8	51.984
+failsafe	flaky	8	50.969
+failsafe	open	8	79.077
+failsafe	rate	1	121.128
+failsafe	rate	8	253.938
+rust-port	outage	8	27738384	614	51878696
+failsafe	outage	8	3556449	1046	2336817
+rust-none	outage	8	26595207	6492073	0
+rust-port	outage	8	25149275	614	46825971
+failsafe	outage	8	3531406	1039	2430846
+rust-none	outage	8	27555110	6888523	0
+rust-port	outage	8	27730689	621	51992754
+failsafe	outage	8	3586435	1040	2400676
+rust-none	outage	8	27752010	6962720	0
+rust-port	outage	8	27399803	611	51086985
+failsafe	outage	8	3485297	1018	2333227
+rust-none	outage	8	27723859	6989405	0
+rust-port	outage	8	24964533	607	47328164
+failsafe	outage	8	3690998	1092	2448501
+rust-none	outage	8	26795726	6771279	0
+gobreaker	closed	1	157.268
+gobreaker	flaky	1	158.636
+gobreaker	open	1	85.811
+gobreaker	closed	8	438.252
+gobreaker	flaky	8	442.768
+gobreaker	open	8	211.379
+gobreaker	rate	1	161.446
+gobreaker	rate	8	444.457
+gobreaker	outage	8	1904660	553	1412170
+go-none	outage	8	24658782	6157974	0
+gobreaker	outage	8	1931882	541	1408513
+go-none	outage	8	24268528	6136336	0
+gobreaker	outage	8	1905459	544	1411528
+go-none	outage	8	24326536	6066800	0
+gobreaker	outage	8	1905478	528	1406607
+go-none	outage	8	23891525	5964551	0
+gobreaker	outage	8	1908474	541	1413942
+go-none	outage	8	23554520	5973751	0

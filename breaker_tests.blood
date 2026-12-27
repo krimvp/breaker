@@ -60,6 +60,7 @@ test "Breaker.new accepts the defaults and names the field that is out of range"
         ConfigError.MinCalls => 5,
         ConfigError.WindowCalls => 6,
         ConfigError.SlowCallRate => 7,
+        ConfigError.CooldownMax => 8,
     }
     assert bad == 1
     assert (try Breaker.new(failure_threshold: MAX_FAILURE_THRESHOLD + 1)).err() == .Some(ConfigError.FailureThreshold)

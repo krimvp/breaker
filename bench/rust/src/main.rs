@@ -12,6 +12,10 @@ const CALLS: u64 = 5_000_000;
 const THREADS: usize = 8;
 const CALLS_PER_THREAD: u64 = 1_000_000;
 const THRESHOLD: u64 = 5;
+/// A run of failures no workload reaches. With several threads failing one call in ten, five
+/// failures do line up in a row sooner or later, and a breaker that opened would time
+/// rejections for the rest of the run.
+const NEVER: u64 = 1_000_000_000;
 const HOUR_NS: u64 = 3_600_000_000_000;
 const OUTAGE_RUNS: usize = 5;
 const OUTAGE_NS: u64 = 2_000_000_000;
@@ -77,18 +81,18 @@ impl Guard for Bare {
     fn trip(&self) {}
 }
 
-fn new_port(cooldown_ns: u64) -> port::Breaker {
+fn new_port(threshold: u64, cooldown_ns: u64) -> port::Breaker {
     port::Breaker::new(port::Config {
-        failure_threshold: THRESHOLD,
+        failure_threshold: threshold,
         cooldown_ns,
         probes: 1,
         success_threshold: 1,
     })
 }
 
-fn new_failsafe(cooldown_ns: u64) -> Failsafe<impl CircuitBreaker + Sync> {
+fn new_failsafe(threshold: u64, cooldown_ns: u64) -> Failsafe<impl CircuitBreaker + Sync> {
     let wait = backoff::constant(Duration::from_nanos(cooldown_ns));
-    let policy = failure_policy::consecutive_failures(THRESHOLD as u32, wait);
+    let policy = failure_policy::consecutive_failures(threshold as u32, wait);
     Failsafe(FailsafeConfig::new().failure_policy(policy).build())
 }
 
@@ -136,7 +140,10 @@ fn bench<G: Guard>(name: &str, workload: &str, g: &G, flaky: bool, open: bool) {
     report(name, workload, 1, samples, CALLS);
 }
 
-fn bench_shared<G: Guard>(name: &str, workload: &str, g: &G, flaky: bool) {
+fn bench_shared<G: Guard>(name: &str, workload: &str, g: &G, flaky: bool, open: bool) {
+    if open {
+        g.trip();
+    }
     let samples = (0..SAMPLES)
         .map(|_| {
             let start = Instant::now();
@@ -206,23 +213,25 @@ fn outage<G: Guard>(name: &str, g: &G) {
 }
 
 fn main() {
-    bench("rust-port", "closed", &new_port(HOUR_NS), false, false);
-    bench("rust-port", "flaky", &new_port(HOUR_NS), true, false);
-    bench("rust-port", "open", &new_port(HOUR_NS), false, true);
-    bench_shared("rust-port", "closed", &new_port(HOUR_NS), false);
-    bench_shared("rust-port", "flaky", &new_port(HOUR_NS), true);
+    bench("rust-port", "closed", &new_port(THRESHOLD, HOUR_NS), false, false);
+    bench("rust-port", "flaky", &new_port(THRESHOLD, HOUR_NS), true, false);
+    bench("rust-port", "open", &new_port(THRESHOLD, HOUR_NS), false, true);
+    bench_shared("rust-port", "closed", &new_port(THRESHOLD, HOUR_NS), false, false);
+    bench_shared("rust-port", "flaky", &new_port(NEVER, HOUR_NS), true, false);
+    bench_shared("rust-port", "open", &new_port(THRESHOLD, HOUR_NS), false, true);
 
-    bench("failsafe", "closed", &new_failsafe(HOUR_NS), false, false);
-    bench("failsafe", "flaky", &new_failsafe(HOUR_NS), true, false);
-    bench("failsafe", "open", &new_failsafe(HOUR_NS), false, true);
-    bench_shared("failsafe", "closed", &new_failsafe(HOUR_NS), false);
-    bench_shared("failsafe", "flaky", &new_failsafe(HOUR_NS), true);
+    bench("failsafe", "closed", &new_failsafe(THRESHOLD, HOUR_NS), false, false);
+    bench("failsafe", "flaky", &new_failsafe(THRESHOLD, HOUR_NS), true, false);
+    bench("failsafe", "open", &new_failsafe(THRESHOLD, HOUR_NS), false, true);
+    bench_shared("failsafe", "closed", &new_failsafe(THRESHOLD, HOUR_NS), false, false);
+    bench_shared("failsafe", "flaky", &new_failsafe(NEVER, HOUR_NS), true, false);
+    bench_shared("failsafe", "open", &new_failsafe(THRESHOLD, HOUR_NS), false, true);
     bench("failsafe", "rate", &new_failsafe_rate(), true, false);
-    bench_shared("failsafe", "rate", &new_failsafe_rate(), true);
+    bench_shared("failsafe", "rate", &new_failsafe_rate(), true, false);
 
     for _ in 0..OUTAGE_RUNS {
-        outage("rust-port", &new_port(OUTAGE_COOLDOWN_NS));
-        outage("failsafe", &new_failsafe(OUTAGE_COOLDOWN_NS));
+        outage("rust-port", &new_port(THRESHOLD, OUTAGE_COOLDOWN_NS));
+        outage("failsafe", &new_failsafe(THRESHOLD, OUTAGE_COOLDOWN_NS));
         outage("rust-none", &Bare);
     }
 }

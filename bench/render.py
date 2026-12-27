@@ -19,6 +19,7 @@ WORKLOADS = [
     ("open", "1", "open, rejecting", "1 thread"),
     ("closed", "8", "closed", "8 threads"),
     ("flaky", "8", "1 in 10 fails", "8 threads"),
+    ("open", "8", "open, rejecting", "8 threads"),
     ("rate", "1", "rate mode", "1 thread"),
     ("rate", "8", "rate mode", "8 threads"),
     ("calls", "1", "window of calls", "1 thread"),

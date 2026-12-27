@@ -32,7 +32,7 @@
     the compiler refuses a call that forgets to report.
   </p>
   <p class="note"><span class="warn">early.</span> written against Blood 0.0.25, which is pre-alpha and changes a lot.</p>
-  <code class="command"><span class="dim">$ </span>blood pkg add github:krimvp/breaker@v0.3.0</code>
+  <code class="command"><span class="dim">$ </span>blood pkg add github:krimvp/breaker@v0.1.0</code>
   <div class="actions">
     <a class="button" href="https://github.com/krimvp/breaker">Source on GitHub</a>
     <a class="ext" href="https://github.com/krimvp/breaker#readme">readme</a>
@@ -109,7 +109,7 @@ b.record_failure_at(<span class="k">move</span> permit, 5_200)
 <section class="band" id="opens">
   <h2>Opens on your terms</h2>
   <div class="body">
-    <p class="say">failures in a row by default. or a failure rate over a window of time or of calls, calls that answer too slowly, and probes that hang.</p>
+    <p class="say">failures in a row by default. or a failure rate over a window of time or of calls, calls that answer too slowly, and probes that hang. it can wait longer each time a probe fails.</p>
   </div>
   <div class="wide tabs">
     <input type="radio" name="opens" id="opens-rate" checked>
@@ -117,12 +117,14 @@ b.record_failure_at(<span class="k">move</span> permit, 5_200)
     <input type="radio" name="opens" id="opens-probes">
     <input type="radio" name="opens" id="opens-changes">
     <input type="radio" name="opens" id="opens-watcher">
+    <input type="radio" name="opens" id="opens-counters">
     <nav class="tabbar" aria-label="What opens the breaker">
       <label for="opens-rate">rate</label>
       <label for="opens-slow">slow calls</label>
       <label for="opens-probes">probes</label>
       <label for="opens-changes">changes</label>
       <label for="opens-watcher">watcher</label>
+      <label for="opens-counters">counters</label>
     </nav>
     <section class="panel">
       <p class="caption">judge a failure rate instead of a run. <b>over the last 10 seconds, or over the last 100 calls.</b></p>
@@ -145,8 +147,13 @@ b.record_failure_at(<span class="k">move</span> permit, 5_200)
 )?</pre>
     </section>
     <section class="panel">
-      <p class="caption">a probe that never reports would hold its slot for good. <b>past the timeout it counts as failed, and the breaker reopens.</b></p>
-<pre><span class="k">let</span> b = breaker.Breaker.new(probes: 2, probe_timeout_ns: 5_000_000_000)?</pre>
+      <p class="caption">a probe that never reports counts as failed past the timeout. <b>and the wait can double after each failed probe: 1 second, 2, 4, up to a minute.</b></p>
+<pre><span class="k">let</span> b = breaker.Breaker.new(probes: 2, probe_timeout_ns: 5_000_000_000)?
+
+<span class="k">let</span> patient = breaker.Breaker.new(
+    cooldown_ns: 1_000_000_000,
+    cooldown_max_ns: 60_000_000_000,
+)?</pre>
     </section>
     <section class="panel">
       <p class="caption">react when the state changes. <b>of all the callers that ask, exactly one is handed each change.</b></p>
@@ -170,6 +177,11 @@ b.on_change() { change =&gt; note(change.from, change.to) }</pre>
 })
 <span class="k">let</span> reply = <span class="k">try</span> w.call() { fetch(url) }</pre>
     </section>
+    <section class="panel">
+      <p class="caption">a breaker counts what it turned away. <b>rejected calls, and the times it opened.</b></p>
+<pre><span class="k">let</span> seen = b.stats()
+note(seen.rejected, seen.opened)</pre>
+    </section>
   </div>
 </section>
 
@@ -177,7 +189,7 @@ b.on_change() { change =&gt; note(change.from, change.to) }</pre>
   <h2>Really fast</h2>
   <div class="body">
 <!-- bench:lead:begin -->
-    <p class="say"><span class="stamp">1.87 ns</span> per guarded call on a closed breaker. failsafe takes <strong>11×</strong> as long, gobreaker <strong>85×</strong>.</p>
+    <p class="say"><span class="stamp">1.86 ns</span> per guarded call on a closed breaker. failsafe takes <strong>11×</strong> as long, gobreaker <strong>84×</strong>.</p>
 <!-- bench:lead:end -->
     <p class="say dim">a call on a closed breaker is one atomic load in and one out. the others take a lock. rate mode has to count every call, so it costs more.</p>
     <p><a class="ext" href="https://github.com/krimvp/breaker/tree/main/bench">method and raw results</a></p>
@@ -197,48 +209,52 @@ b.on_change() { change =&gt; note(change.from, change.to) }</pre>
     <section class="panel">
       <div class="chart" role="table" aria-label="Time per guarded call, breaker against failsafe 1.3 (Rust)">
         <span class="h">time per call</span><span class="h ours">breaker</span><span class="h"></span><span class="h n">breaker</span><span class="h n">failsafe</span>
-        <span class="what" title="breaker 1.87 ns, failsafe 20.7 ns per call">closed, 1 thread</span><span class="bars" title="breaker 1.87 ns, failsafe 20.7 ns per call"><i class="ours" style="width:9.04%"></i><i class="rival" style="width:100.00%"></i></span><span class="ratio">11× faster</span><span class="n" data-who="breaker">1.87 ns</span><span class="n rival" data-who="failsafe">20.7 ns</span>
-        <span class="what" title="breaker 4.48 ns, failsafe 20.6 ns per call">1 in 10 fails, 1 thread</span><span class="bars" title="breaker 4.48 ns, failsafe 20.6 ns per call"><i class="ours" style="width:21.72%"></i><i class="rival" style="width:100.00%"></i></span><span class="ratio">4.6× faster</span><span class="n" data-who="breaker">4.48 ns</span><span class="n rival" data-who="failsafe">20.6 ns</span>
-        <span class="what" title="breaker 14.9 ns, failsafe 35.5 ns per call">open, rejecting, 1 thread</span><span class="bars" title="breaker 14.9 ns, failsafe 35.5 ns per call"><i class="ours" style="width:41.86%"></i><i class="rival" style="width:100.00%"></i></span><span class="ratio">2.4× faster</span><span class="n" data-who="breaker">14.9 ns</span><span class="n rival" data-who="failsafe">35.5 ns</span>
-        <span class="what" title="breaker 0.40 ns, failsafe 55.4 ns per call">closed, 8 threads</span><span class="bars" title="breaker 0.40 ns, failsafe 55.4 ns per call"><i class="ours" style="width:0.71%"></i><i class="rival" style="width:100.00%"></i></span><span class="ratio">140× faster</span><span class="n" data-who="breaker">0.40 ns</span><span class="n rival" data-who="failsafe">55.4 ns</span>
-        <span class="what" title="breaker 2.25 ns, failsafe 51.2 ns per call">1 in 10 fails, 8 threads</span><span class="bars" title="breaker 2.25 ns, failsafe 51.2 ns per call"><i class="ours" style="width:4.39%"></i><i class="rival" style="width:100.00%"></i></span><span class="ratio">23× faster</span><span class="n" data-who="breaker">2.25 ns</span><span class="n rival" data-who="failsafe">51.2 ns</span>
-        <span class="what" title="breaker 25.5 ns, failsafe 121 ns per call">rate mode, 1 thread</span><span class="bars" title="breaker 25.5 ns, failsafe 121 ns per call"><i class="ours" style="width:21.00%"></i><i class="rival" style="width:100.00%"></i></span><span class="ratio">4.8× faster</span><span class="n" data-who="breaker">25.5 ns</span><span class="n rival" data-who="failsafe">121 ns</span>
-        <span class="what" title="breaker 90.5 ns, failsafe 254 ns per call">rate mode, 8 threads</span><span class="bars" title="breaker 90.5 ns, failsafe 254 ns per call"><i class="ours" style="width:35.60%"></i><i class="rival" style="width:100.00%"></i></span><span class="ratio">2.8× faster</span><span class="n" data-who="breaker">90.5 ns</span><span class="n rival" data-who="failsafe">254 ns</span>
+        <span class="what" title="breaker 1.86 ns, failsafe 20.7 ns per call">closed, 1 thread</span><span class="bars" title="breaker 1.86 ns, failsafe 20.7 ns per call"><i class="ours" style="width:9.00%"></i><i class="rival" style="width:100.00%"></i></span><span class="ratio">11× faster</span><span class="n" data-who="breaker">1.86 ns</span><span class="n rival" data-who="failsafe">20.7 ns</span>
+        <span class="what" title="breaker 4.42 ns, failsafe 20.7 ns per call">1 in 10 fails, 1 thread</span><span class="bars" title="breaker 4.42 ns, failsafe 20.7 ns per call"><i class="ours" style="width:21.37%"></i><i class="rival" style="width:100.00%"></i></span><span class="ratio">4.7× faster</span><span class="n" data-who="breaker">4.42 ns</span><span class="n rival" data-who="failsafe">20.7 ns</span>
+        <span class="what" title="breaker 19.0 ns, failsafe 35.5 ns per call">open, rejecting, 1 thread</span><span class="bars" title="breaker 19.0 ns, failsafe 35.5 ns per call"><i class="ours" style="width:53.46%"></i><i class="rival" style="width:100.00%"></i></span><span class="ratio">1.9× faster</span><span class="n" data-who="breaker">19.0 ns</span><span class="n rival" data-who="failsafe">35.5 ns</span>
+        <span class="what" title="breaker 0.26 ns, failsafe 52.0 ns per call">closed, 8 threads</span><span class="bars" title="breaker 0.26 ns, failsafe 52.0 ns per call"><i class="ours" style="width:0.50%"></i><i class="rival" style="width:100.00%"></i></span><span class="ratio">200× faster</span><span class="n" data-who="breaker">0.26 ns</span><span class="n rival" data-who="failsafe">52.0 ns</span>
+        <span class="what" title="breaker 30.9 ns, failsafe 51.0 ns per call">1 in 10 fails, 8 threads</span><span class="bars" title="breaker 30.9 ns, failsafe 51.0 ns per call"><i class="ours" style="width:60.68%"></i><i class="rival" style="width:100.00%"></i></span><span class="ratio">1.6× faster</span><span class="n" data-who="breaker">30.9 ns</span><span class="n rival" data-who="failsafe">51.0 ns</span>
+        <span class="what" title="breaker 55.7 ns, failsafe 79.1 ns per call">open, rejecting, 8 threads</span><span class="bars" title="breaker 55.7 ns, failsafe 79.1 ns per call"><i class="ours" style="width:70.50%"></i><i class="rival" style="width:100.00%"></i></span><span class="ratio">1.4× faster</span><span class="n" data-who="breaker">55.7 ns</span><span class="n rival" data-who="failsafe">79.1 ns</span>
+        <span class="what" title="breaker 25.1 ns, failsafe 121 ns per call">rate mode, 1 thread</span><span class="bars" title="breaker 25.1 ns, failsafe 121 ns per call"><i class="ours" style="width:20.70%"></i><i class="rival" style="width:100.00%"></i></span><span class="ratio">4.8× faster</span><span class="n" data-who="breaker">25.1 ns</span><span class="n rival" data-who="failsafe">121 ns</span>
+        <span class="what" title="breaker 87.7 ns, failsafe 254 ns per call">rate mode, 8 threads</span><span class="bars" title="breaker 87.7 ns, failsafe 254 ns per call"><i class="ours" style="width:34.52%"></i><i class="rival" style="width:100.00%"></i></span><span class="ratio">2.9× faster</span><span class="n" data-who="breaker">87.7 ns</span><span class="n rival" data-who="failsafe">254 ns</span>
       </div>
       <p class="legend"><span><i class="ours"></i>breaker</span><span><i class="rival"></i>failsafe 1.3 (Rust)</span><span>median of 15 runs. bars are scaled within each row. shorter is better.</span></p>
     </section>
     <section class="panel">
       <div class="chart" role="table" aria-label="Time per guarded call, breaker against gobreaker 2.4 (Go)">
         <span class="h">time per call</span><span class="h ours">breaker</span><span class="h"></span><span class="h n">breaker</span><span class="h n">gobreaker</span>
-        <span class="what" title="breaker 1.87 ns, gobreaker 158 ns per call">closed, 1 thread</span><span class="bars" title="breaker 1.87 ns, gobreaker 158 ns per call"><i class="ours" style="width:1.18%"></i><i class="rival" style="width:100.00%"></i></span><span class="ratio">85× faster</span><span class="n" data-who="breaker">1.87 ns</span><span class="n rival" data-who="gobreaker">158 ns</span>
-        <span class="what" title="breaker 4.48 ns, gobreaker 159 ns per call">1 in 10 fails, 1 thread</span><span class="bars" title="breaker 4.48 ns, gobreaker 159 ns per call"><i class="ours" style="width:2.82%"></i><i class="rival" style="width:100.00%"></i></span><span class="ratio">35× faster</span><span class="n" data-who="breaker">4.48 ns</span><span class="n rival" data-who="gobreaker">159 ns</span>
-        <span class="what" title="breaker 14.9 ns, gobreaker 85.7 ns per call">open, rejecting, 1 thread</span><span class="bars" title="breaker 14.9 ns, gobreaker 85.7 ns per call"><i class="ours" style="width:17.34%"></i><i class="rival" style="width:100.00%"></i></span><span class="ratio">5.8× faster</span><span class="n" data-who="breaker">14.9 ns</span><span class="n rival" data-who="gobreaker">85.7 ns</span>
-        <span class="what" title="breaker 0.40 ns, gobreaker 438 ns per call">closed, 8 threads</span><span class="bars" title="breaker 0.40 ns, gobreaker 438 ns per call"><i class="ours" style="width:0.09%"></i><i class="rival" style="width:100.00%"></i></span><span class="ratio">1,108× faster</span><span class="n" data-who="breaker">0.40 ns</span><span class="n rival" data-who="gobreaker">438 ns</span>
-        <span class="what" title="breaker 2.25 ns, gobreaker 436 ns per call">1 in 10 fails, 8 threads</span><span class="bars" title="breaker 2.25 ns, gobreaker 436 ns per call"><i class="ours" style="width:0.52%"></i><i class="rival" style="width:100.00%"></i></span><span class="ratio">194× faster</span><span class="n" data-who="breaker">2.25 ns</span><span class="n rival" data-who="gobreaker">436 ns</span>
-        <span class="what" title="breaker 25.5 ns, gobreaker 161 ns per call">rate mode, 1 thread</span><span class="bars" title="breaker 25.5 ns, gobreaker 161 ns per call"><i class="ours" style="width:15.78%"></i><i class="rival" style="width:100.00%"></i></span><span class="ratio">6.3× faster</span><span class="n" data-who="breaker">25.5 ns</span><span class="n rival" data-who="gobreaker">161 ns</span>
-        <span class="what" title="breaker 90.5 ns, gobreaker 444 ns per call">rate mode, 8 threads</span><span class="bars" title="breaker 90.5 ns, gobreaker 444 ns per call"><i class="ours" style="width:20.36%"></i><i class="rival" style="width:100.00%"></i></span><span class="ratio">4.9× faster</span><span class="n" data-who="breaker">90.5 ns</span><span class="n rival" data-who="gobreaker">444 ns</span>
+        <span class="what" title="breaker 1.86 ns, gobreaker 157 ns per call">closed, 1 thread</span><span class="bars" title="breaker 1.86 ns, gobreaker 157 ns per call"><i class="ours" style="width:1.18%"></i><i class="rival" style="width:100.00%"></i></span><span class="ratio">84× faster</span><span class="n" data-who="breaker">1.86 ns</span><span class="n rival" data-who="gobreaker">157 ns</span>
+        <span class="what" title="breaker 4.42 ns, gobreaker 159 ns per call">1 in 10 fails, 1 thread</span><span class="bars" title="breaker 4.42 ns, gobreaker 159 ns per call"><i class="ours" style="width:2.79%"></i><i class="rival" style="width:100.00%"></i></span><span class="ratio">36× faster</span><span class="n" data-who="breaker">4.42 ns</span><span class="n rival" data-who="gobreaker">159 ns</span>
+        <span class="what" title="breaker 19.0 ns, gobreaker 85.8 ns per call">open, rejecting, 1 thread</span><span class="bars" title="breaker 19.0 ns, gobreaker 85.8 ns per call"><i class="ours" style="width:22.09%"></i><i class="rival" style="width:100.00%"></i></span><span class="ratio">4.5× faster</span><span class="n" data-who="breaker">19.0 ns</span><span class="n rival" data-who="gobreaker">85.8 ns</span>
+        <span class="what" title="breaker 0.26 ns, gobreaker 438 ns per call">closed, 8 threads</span><span class="bars" title="breaker 0.26 ns, gobreaker 438 ns per call"><i class="ours" style="width:0.06%"></i><i class="rival" style="width:100.00%"></i></span><span class="ratio">1,686× faster</span><span class="n" data-who="breaker">0.26 ns</span><span class="n rival" data-who="gobreaker">438 ns</span>
+        <span class="what" title="breaker 30.9 ns, gobreaker 443 ns per call">1 in 10 fails, 8 threads</span><span class="bars" title="breaker 30.9 ns, gobreaker 443 ns per call"><i class="ours" style="width:6.99%"></i><i class="rival" style="width:100.00%"></i></span><span class="ratio">14× faster</span><span class="n" data-who="breaker">30.9 ns</span><span class="n rival" data-who="gobreaker">443 ns</span>
+        <span class="what" title="breaker 55.7 ns, gobreaker 211 ns per call">open, rejecting, 8 threads</span><span class="bars" title="breaker 55.7 ns, gobreaker 211 ns per call"><i class="ours" style="width:26.37%"></i><i class="rival" style="width:100.00%"></i></span><span class="ratio">3.8× faster</span><span class="n" data-who="breaker">55.7 ns</span><span class="n rival" data-who="gobreaker">211 ns</span>
+        <span class="what" title="breaker 25.1 ns, gobreaker 161 ns per call">rate mode, 1 thread</span><span class="bars" title="breaker 25.1 ns, gobreaker 161 ns per call"><i class="ours" style="width:15.53%"></i><i class="rival" style="width:100.00%"></i></span><span class="ratio">6.4× faster</span><span class="n" data-who="breaker">25.1 ns</span><span class="n rival" data-who="gobreaker">161 ns</span>
+        <span class="what" title="breaker 87.7 ns, gobreaker 444 ns per call">rate mode, 8 threads</span><span class="bars" title="breaker 87.7 ns, gobreaker 444 ns per call"><i class="ours" style="width:19.72%"></i><i class="rival" style="width:100.00%"></i></span><span class="ratio">5.1× faster</span><span class="n" data-who="breaker">87.7 ns</span><span class="n rival" data-who="gobreaker">444 ns</span>
       </div>
       <p class="legend"><span><i class="ours"></i>breaker</span><span><i class="rival"></i>gobreaker 2.4 (Go)</span><span>median of 15 runs. bars are scaled within each row. shorter is better.</span></p>
     </section>
     <section class="panel">
       <div class="chart" role="table" aria-label="Time per guarded call, breaker against the same design in Rust">
         <span class="h">time per call</span><span class="h ours">breaker</span><span class="h"></span><span class="h n">breaker</span><span class="h n">rust port</span>
-        <span class="what" title="breaker 1.87 ns, rust port 1.67 ns per call">closed, 1 thread</span><span class="bars" title="breaker 1.87 ns, rust port 1.67 ns per call"><i class="ours" style="width:100.00%"></i><i class="rival" style="width:89.13%"></i></span><span class="ratio slower">1.1× slower</span><span class="n" data-who="breaker">1.87 ns</span><span class="n rival" data-who="rust port">1.67 ns</span>
-        <span class="what" title="breaker 4.48 ns, rust port 6.64 ns per call">1 in 10 fails, 1 thread</span><span class="bars" title="breaker 4.48 ns, rust port 6.64 ns per call"><i class="ours" style="width:67.50%"></i><i class="rival" style="width:100.00%"></i></span><span class="ratio">1.5× faster</span><span class="n" data-who="breaker">4.48 ns</span><span class="n rival" data-who="rust port">6.64 ns</span>
-        <span class="what" title="breaker 14.9 ns, rust port 30.1 ns per call">open, rejecting, 1 thread</span><span class="bars" title="breaker 14.9 ns, rust port 30.1 ns per call"><i class="ours" style="width:49.39%"></i><i class="rival" style="width:100.00%"></i></span><span class="ratio">2.0× faster</span><span class="n" data-who="breaker">14.9 ns</span><span class="n rival" data-who="rust port">30.1 ns</span>
-        <span class="what" title="breaker 0.40 ns, rust port 0.34 ns per call">closed, 8 threads</span><span class="bars" title="breaker 0.40 ns, rust port 0.34 ns per call"><i class="ours" style="width:100.00%"></i><i class="rival" style="width:85.82%"></i></span><span class="ratio slower">1.2× slower</span><span class="n" data-who="breaker">0.40 ns</span><span class="n rival" data-who="rust port">0.34 ns</span>
-        <span class="what" title="breaker 2.25 ns, rust port 3.93 ns per call">1 in 10 fails, 8 threads</span><span class="bars" title="breaker 2.25 ns, rust port 3.93 ns per call"><i class="ours" style="width:57.23%"></i><i class="rival" style="width:100.00%"></i></span><span class="ratio">1.7× faster</span><span class="n" data-who="breaker">2.25 ns</span><span class="n rival" data-who="rust port">3.93 ns</span>
+        <span class="what" title="breaker 1.86 ns, rust port 1.67 ns per call">closed, 1 thread</span><span class="bars" title="breaker 1.86 ns, rust port 1.67 ns per call"><i class="ours" style="width:100.00%"></i><i class="rival" style="width:89.53%"></i></span><span class="ratio slower">1.1× slower</span><span class="n" data-who="breaker">1.86 ns</span><span class="n rival" data-who="rust port">1.67 ns</span>
+        <span class="what" title="breaker 4.42 ns, rust port 6.59 ns per call">1 in 10 fails, 1 thread</span><span class="bars" title="breaker 4.42 ns, rust port 6.59 ns per call"><i class="ours" style="width:67.14%"></i><i class="rival" style="width:100.00%"></i></span><span class="ratio">1.5× faster</span><span class="n" data-who="breaker">4.42 ns</span><span class="n rival" data-who="rust port">6.59 ns</span>
+        <span class="what" title="breaker 19.0 ns, rust port 30.0 ns per call">open, rejecting, 1 thread</span><span class="bars" title="breaker 19.0 ns, rust port 30.0 ns per call"><i class="ours" style="width:63.27%"></i><i class="rival" style="width:100.00%"></i></span><span class="ratio">1.6× faster</span><span class="n" data-who="breaker">19.0 ns</span><span class="n rival" data-who="rust port">30.0 ns</span>
+        <span class="what" title="breaker 0.26 ns, rust port 0.23 ns per call">closed, 8 threads</span><span class="bars" title="breaker 0.26 ns, rust port 0.23 ns per call"><i class="ours" style="width:100.00%"></i><i class="rival" style="width:87.31%"></i></span><span class="ratio slower">1.1× slower</span><span class="n" data-who="breaker">0.26 ns</span><span class="n rival" data-who="rust port">0.23 ns</span>
+        <span class="what" title="breaker 30.9 ns, rust port 31.1 ns per call">1 in 10 fails, 8 threads</span><span class="bars" title="breaker 30.9 ns, rust port 31.1 ns per call"><i class="ours" style="width:99.52%"></i><i class="rival" style="width:100.00%"></i></span><span class="ratio slower">the same</span><span class="n" data-who="breaker">30.9 ns</span><span class="n rival" data-who="rust port">31.1 ns</span>
+        <span class="what" title="breaker 55.7 ns, rust port 4.01 ns per call">open, rejecting, 8 threads</span><span class="bars" title="breaker 55.7 ns, rust port 4.01 ns per call"><i class="ours" style="width:100.00%"></i><i class="rival" style="width:7.19%"></i></span><span class="ratio slower">14× slower</span><span class="n" data-who="breaker">55.7 ns</span><span class="n rival" data-who="rust port">4.01 ns</span>
       </div>
       <p class="legend"><span><i class="ours"></i>breaker</span><span><i class="rival"></i>the same design in Rust</span><span>median of 15 runs. bars are scaled within each row. shorter is better.</span></p>
     </section>
     <section class="panel">
       <div class="chart" role="table" aria-label="Time per guarded call, breaker against the same logic behind a Blood Mutex">
         <span class="h">time per call</span><span class="h ours">breaker</span><span class="h"></span><span class="h n">breaker</span><span class="h n">mutex</span>
-        <span class="what" title="breaker 1.87 ns, mutex 25.3 ns per call">closed, 1 thread</span><span class="bars" title="breaker 1.87 ns, mutex 25.3 ns per call"><i class="ours" style="width:7.39%"></i><i class="rival" style="width:100.00%"></i></span><span class="ratio">14× faster</span><span class="n" data-who="breaker">1.87 ns</span><span class="n rival" data-who="mutex">25.3 ns</span>
-        <span class="what" title="breaker 4.48 ns, mutex 25.2 ns per call">1 in 10 fails, 1 thread</span><span class="bars" title="breaker 4.48 ns, mutex 25.2 ns per call"><i class="ours" style="width:17.76%"></i><i class="rival" style="width:100.00%"></i></span><span class="ratio">5.6× faster</span><span class="n" data-who="breaker">4.48 ns</span><span class="n rival" data-who="mutex">25.2 ns</span>
-        <span class="what" title="breaker 14.9 ns, mutex 31.1 ns per call">open, rejecting, 1 thread</span><span class="bars" title="breaker 14.9 ns, mutex 31.1 ns per call"><i class="ours" style="width:47.83%"></i><i class="rival" style="width:100.00%"></i></span><span class="ratio">2.1× faster</span><span class="n" data-who="breaker">14.9 ns</span><span class="n rival" data-who="mutex">31.1 ns</span>
-        <span class="what" title="breaker 0.40 ns, mutex 112 ns per call">closed, 8 threads</span><span class="bars" title="breaker 0.40 ns, mutex 112 ns per call"><i class="ours" style="width:0.35%"></i><i class="rival" style="width:100.00%"></i></span><span class="ratio">282× faster</span><span class="n" data-who="breaker">0.40 ns</span><span class="n rival" data-who="mutex">112 ns</span>
-        <span class="what" title="breaker 2.25 ns, mutex 112 ns per call">1 in 10 fails, 8 threads</span><span class="bars" title="breaker 2.25 ns, mutex 112 ns per call"><i class="ours" style="width:2.00%"></i><i class="rival" style="width:100.00%"></i></span><span class="ratio">50× faster</span><span class="n" data-who="breaker">2.25 ns</span><span class="n rival" data-who="mutex">112 ns</span>
+        <span class="what" title="breaker 1.86 ns, mutex 26.7 ns per call">closed, 1 thread</span><span class="bars" title="breaker 1.86 ns, mutex 26.7 ns per call"><i class="ours" style="width:6.98%"></i><i class="rival" style="width:100.00%"></i></span><span class="ratio">14× faster</span><span class="n" data-who="breaker">1.86 ns</span><span class="n rival" data-who="mutex">26.7 ns</span>
+        <span class="what" title="breaker 4.42 ns, mutex 26.6 ns per call">1 in 10 fails, 1 thread</span><span class="bars" title="breaker 4.42 ns, mutex 26.6 ns per call"><i class="ours" style="width:16.63%"></i><i class="rival" style="width:100.00%"></i></span><span class="ratio">6.0× faster</span><span class="n" data-who="breaker">4.42 ns</span><span class="n rival" data-who="mutex">26.6 ns</span>
+        <span class="what" title="breaker 19.0 ns, mutex 31.4 ns per call">open, rejecting, 1 thread</span><span class="bars" title="breaker 19.0 ns, mutex 31.4 ns per call"><i class="ours" style="width:60.33%"></i><i class="rival" style="width:100.00%"></i></span><span class="ratio">1.7× faster</span><span class="n" data-who="breaker">19.0 ns</span><span class="n rival" data-who="mutex">31.4 ns</span>
+        <span class="what" title="breaker 0.26 ns, mutex 118 ns per call">closed, 8 threads</span><span class="bars" title="breaker 0.26 ns, mutex 118 ns per call"><i class="ours" style="width:0.22%"></i><i class="rival" style="width:100.00%"></i></span><span class="ratio">453× faster</span><span class="n" data-who="breaker">0.26 ns</span><span class="n rival" data-who="mutex">118 ns</span>
+        <span class="what" title="breaker 30.9 ns, mutex 118 ns per call">1 in 10 fails, 8 threads</span><span class="bars" title="breaker 30.9 ns, mutex 118 ns per call"><i class="ours" style="width:26.22%"></i><i class="rival" style="width:100.00%"></i></span><span class="ratio">3.8× faster</span><span class="n" data-who="breaker">30.9 ns</span><span class="n rival" data-who="mutex">118 ns</span>
+        <span class="what" title="breaker 55.7 ns, mutex 128 ns per call">open, rejecting, 8 threads</span><span class="bars" title="breaker 55.7 ns, mutex 128 ns per call"><i class="ours" style="width:43.56%"></i><i class="rival" style="width:100.00%"></i></span><span class="ratio">2.3× faster</span><span class="n" data-who="breaker">55.7 ns</span><span class="n rival" data-who="mutex">128 ns</span>
       </div>
       <p class="legend"><span><i class="ours"></i>breaker</span><span><i class="rival"></i>the same logic behind a Blood Mutex</span><span>median of 15 runs. bars are scaled within each row. shorter is better.</span></p>
     </section>
@@ -257,13 +273,13 @@ b.on_change() { change =&gt; note(change.from, change.to) }</pre>
     <table class="lower">
       <thead><tr><th>breaker</th><th class="n">calls served / s</th><th class="n">failed per outage</th></tr></thead>
       <tbody>
-        <tr class="ours"><th>breaker <span class="dim">Blood</span></th><td class="n">13.9 M</td><td class="n">31</td></tr>
-        <tr><th>rust port <span class="dim">Rust</span></th><td class="n">13.8 M</td><td class="n">31</td></tr>
-        <tr><th>failsafe <span class="dim">Rust</span></th><td class="n">1.8 M</td><td class="n">50</td></tr>
-        <tr><th>gobreaker <span class="dim">Go</span></th><td class="n">0.9 M</td><td class="n">27</td></tr>
-        <tr><th>no breaker <span class="dim">Blood</span></th><td class="n">14.0 M</td><td class="n">348,318</td></tr>
-        <tr><th>no breaker <span class="dim">Rust</span></th><td class="n">13.1 M</td><td class="n">325,056</td></tr>
-        <tr><th>no breaker <span class="dim">Go</span></th><td class="n">12.1 M</td><td class="n">302,869</td></tr>
+        <tr class="ours"><th>breaker <span class="dim">Blood</span></th><td class="n">14.2 M</td><td class="n">31</td></tr>
+        <tr><th>rust port <span class="dim">Rust</span></th><td class="n">13.7 M</td><td class="n">31</td></tr>
+        <tr><th>failsafe <span class="dim">Rust</span></th><td class="n">1.8 M</td><td class="n">52</td></tr>
+        <tr><th>gobreaker <span class="dim">Go</span></th><td class="n">1.0 M</td><td class="n">27</td></tr>
+        <tr><th>no breaker <span class="dim">Blood</span></th><td class="n">14.2 M</td><td class="n">353,818</td></tr>
+        <tr><th>no breaker <span class="dim">Rust</span></th><td class="n">13.8 M</td><td class="n">344,426</td></tr>
+        <tr><th>no breaker <span class="dim">Go</span></th><td class="n">12.1 M</td><td class="n">303,340</td></tr>
       </tbody>
     </table>
   </div>
@@ -273,7 +289,7 @@ b.on_change() { change =&gt; note(change.from, change.to) }</pre>
 <section class="band" id="missing">
   <h2>Not here yet</h2>
   <div class="body">
-    <p class="say dim">a cooldown that grows after each failed probe. counters for rejected calls and opens. a watcher that can use services such as logging: blood keeps stored code free of them, so ask with on_change for that.</p>
+    <p class="say dim">a watcher that can use services such as logging. blood keeps stored code free of them, so ask with on_change for that.</p>
   </div>
 </section>
 

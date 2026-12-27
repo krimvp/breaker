@@ -11,6 +11,7 @@ priv struct Down {}
 
 @derive(Copy)
 priv struct Locked {
+    threshold: u64,
     open: bool,
     failures: u64,
     opened_at_ns: u64,
@@ -21,6 +22,10 @@ priv const CALLS: u64 = 5_000_000
 priv const THREADS: u64 = 8
 priv const CALLS_PER_THREAD: u64 = 1_000_000
 priv const THRESHOLD: u64 = 5
+// A run of failures no workload reaches. With several threads failing one call in ten, five
+// failures do line up in a row sooner or later, and a breaker that opened would time
+// rejections for the rest of the run.
+priv const NEVER: u64 = 1_000_000_000
 priv const COOLDOWN_NS: u64 = 3_600_000_000_000
 priv const WINDOW_NS: u64 = 10_000_000_000
 priv const OUTAGE_RUNS: u64 = 5
@@ -61,7 +66,7 @@ priv fn locked(m: std.sync.Mutex<Locked>, i: u64, flaky: bool) -> u64 needs { st
             s.failures = 0
         } else {
             s.failures += 1
-            if s.failures >= THRESHOLD {
+            if s.failures >= s.threshold {
                 s.open = true
                 s.opened_at_ns = std.sys.Clock.now()
             }
@@ -100,11 +105,11 @@ priv fn report(name: str, workload: str, threads: u64, mut samples: Vec<u64>, ca
     std.sys.Stdio.write_out(line)?
 }
 
-priv fn new_breaker(cooldown_ns: u64) -> breaker.Breaker {
-    let made = try breaker.Breaker.new(failure_threshold: THRESHOLD, cooldown_ns: cooldown_ns)
+priv fn new_breaker(threshold: u64, cooldown_ns: u64) -> breaker.Breaker {
+    let made = try breaker.Breaker.new(failure_threshold: threshold, cooldown_ns: cooldown_ns)
     match move made {
         .Ok(cb) => cb,
-        .Err(_) => new_breaker(cooldown_ns),
+        .Err(_) => new_breaker(threshold, cooldown_ns),
     }
 }
 
@@ -140,7 +145,7 @@ impl breaker.Watcher for Counter {
 
 /// The closed workload through a watched breaker.
 priv fn bench_watched() needs { std.sys.Clock, std.sys.Stdio } fails { std.sys.IoError } {
-    let w = new_breaker(COOLDOWN_NS).watch(Counter { changes: std.sync.Atomic.new<u64>(0) })
+    let w = new_breaker(THRESHOLD, COOLDOWN_NS).watch(Counter { changes: std.sync.Atomic.new<u64>(0) })
     let samples: Vec<u64> = []
     for round in 0..SAMPLES + 1 {
         let start = std.perf.now_ns()
@@ -187,7 +192,7 @@ priv fn bench_rate_shared(workload: str, by_calls: bool) needs { std.sys.Clock, 
 }
 
 priv fn bench_breaker(workload: str, flaky: bool, open: bool) needs { std.sys.Clock, std.sys.Stdio } fails { std.sys.IoError } {
-    let cb = new_breaker(COOLDOWN_NS)
+    let cb = new_breaker(THRESHOLD, COOLDOWN_NS)
     if open {
         cb.trip()
     }
@@ -202,7 +207,7 @@ priv fn bench_breaker(workload: str, flaky: bool, open: bool) needs { std.sys.Cl
 }
 
 priv fn bench_locked(workload: str, flaky: bool, open: bool) needs { std.sys.Clock, std.sys.Stdio } fails { std.sys.IoError } {
-    let m = std.sync.Mutex.new(Locked { open, failures: 0, opened_at_ns: std.sys.Clock.now() })
+    let m = std.sync.Mutex.new(Locked { threshold: THRESHOLD, open, failures: 0, opened_at_ns: std.sys.Clock.now() })
     let _ = run_locked(m, CALLS / 10, flaky)
     let samples: Vec<u64> = []
     for _ in 0..SAMPLES {
@@ -214,8 +219,11 @@ priv fn bench_locked(workload: str, flaky: bool, open: bool) needs { std.sys.Clo
     report("locked", workload, 1, mut samples, CALLS)?
 }
 
-priv fn bench_breaker_shared(workload: str, flaky: bool) needs { std.sys.Clock, std.sys.Stdio, std.tasks.Tasks } fails { std.sys.IoError } {
-    let cb = new_breaker(COOLDOWN_NS)
+priv fn bench_breaker_shared(workload: str, flaky: bool, open: bool) needs { std.sys.Clock, std.sys.Stdio, std.tasks.Tasks } fails { std.sys.IoError } {
+    let cb = new_breaker(if flaky { NEVER } else { THRESHOLD }, COOLDOWN_NS)
+    if open {
+        cb.trip()
+    }
     let samples: Vec<u64> = []
     for _ in 0..SAMPLES {
         let start = std.perf.now_ns()
@@ -227,8 +235,8 @@ priv fn bench_breaker_shared(workload: str, flaky: bool) needs { std.sys.Clock, 
     report("breaker", workload, THREADS, mut samples, CALLS_PER_THREAD * THREADS)?
 }
 
-priv fn bench_locked_shared(workload: str, flaky: bool) needs { std.sys.Clock, std.sys.Stdio, std.tasks.Tasks } fails { std.sys.IoError } {
-    let m = std.sync.Mutex.new(Locked { open: false, failures: 0, opened_at_ns: 0 })
+priv fn bench_locked_shared(workload: str, flaky: bool, open: bool) needs { std.sys.Clock, std.sys.Stdio, std.tasks.Tasks } fails { std.sys.IoError } {
+    let m = std.sync.Mutex.new(Locked { threshold: if flaky { NEVER } else { THRESHOLD }, open, failures: 0, opened_at_ns: std.sys.Clock.now() })
     let samples: Vec<u64> = []
     for _ in 0..SAMPLES {
         let start = std.perf.now_ns()
@@ -306,7 +314,7 @@ priv fn outage_worker(
 }
 
 priv fn outage(name: str, guarded: bool) needs { std.sys.Clock, std.sys.Stdio, std.tasks.Tasks } fails { std.sys.IoError } {
-    let cb = new_breaker(OUTAGE_COOLDOWN_NS)
+    let cb = new_breaker(THRESHOLD, OUTAGE_COOLDOWN_NS)
     let totals = std.Vec.zeroed_atomic_u64(3)
     let base_ns = std.perf.now_ns()
     std.tasks.for_n_unordered(THREADS, THREADS) { thread =>
@@ -324,8 +332,9 @@ pub fn main() fails { std.sys.IoError } {
         bench_breaker("closed", false, false)?
         bench_breaker("flaky", true, false)?
         bench_breaker("open", false, true)?
-        bench_breaker_shared("closed", false)?
-        bench_breaker_shared("flaky", true)?
+        bench_breaker_shared("closed", false, false)?
+        bench_breaker_shared("flaky", true, false)?
+        bench_breaker_shared("open", false, true)?
         bench_rate("rate", false)?
         bench_rate_shared("rate", false)?
         bench_rate("calls", true)?
@@ -334,8 +343,9 @@ pub fn main() fails { std.sys.IoError } {
         bench_locked("closed", false, false)?
         bench_locked("flaky", true, false)?
         bench_locked("open", false, true)?
-        bench_locked_shared("closed", false)?
-        bench_locked_shared("flaky", true)?
+        bench_locked_shared("closed", false, false)?
+        bench_locked_shared("flaky", true, false)?
+        bench_locked_shared("open", false, true)?
         for _ in 0..OUTAGE_RUNS {
             outage("breaker", true)?
             outage("blood-none", false)?

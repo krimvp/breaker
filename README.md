@@ -14,7 +14,7 @@ Written against Blood `0.0.25`, which is pre-alpha.
 ## Install
 
 ```sh
-blood pkg add github:krimvp/breaker@v0.3.0
+blood pkg add github:krimvp/breaker@v0.1.0
 ```
 
 ## Use
@@ -57,7 +57,7 @@ b.record_failure_at(move permit, 5_200)
 assert b.retry_after_at(5_700) == 500
 ```
 
-Also: `cancel`, `trip`, `reset`, `state`, `failures`, `window` and `retry_after`. The same calls run as tests in [readme_tests.blood](readme_tests.blood).
+Also: `cancel`, `trip`, `reset`, `state`, `failures`, `window`, `stats` and `retry_after`. The same calls run as tests in [readme_tests.blood](readme_tests.blood).
 
 ## What opens it
 
@@ -83,6 +83,23 @@ Or judge slow calls by a rate of their own. This one opens when half the calls f
 
 ```blood
 let b = breaker.Breaker.new(window_calls: 100, slow_call_ns: 2_000_000_000, slow_call_rate: 80)?
+```
+
+## How long it stays open
+
+`cooldown_ns`, every time. Set `cooldown_max_ns` and the wait doubles after each failed probe instead: here 1 second, then 2, 4 and so on up to a minute. It goes back to 1 second once the breaker closes.
+
+```blood
+let b = breaker.Breaker.new(cooldown_ns: 1_000_000_000, cooldown_max_ns: 60_000_000_000)?
+```
+
+## Counters
+
+A breaker counts the calls it rejected and the times it opened:
+
+```blood
+let seen = b.stats()
+note(seen.rejected, seen.opened)
 ```
 
 ## State changes
@@ -129,6 +146,7 @@ A permit from before a state change is ignored when it reports, so a slow call c
 |---|---|---|
 | `failure_threshold` | `5` | Failures in a row that open the breaker |
 | `cooldown_ns` | 30 s | Time it stays open before the first probe |
+| `cooldown_max_ns` | off | The wait doubles after each failed probe, up to this |
 | `probes` | `1` | Probes that may run at once while half-open |
 | `success_threshold` | `1` | Probe successes that close it |
 | `window_ns` | off | Sliding window of time for the failure rate. With a window, `failure_threshold` isn't used |
@@ -144,22 +162,22 @@ A permit from before a state change is ignored when it reports, so a slow call c
 <!-- bench:readme:begin -->
 | Time per guarded call | breaker | failsafe (Rust) | gobreaker (Go) |
 |---|---:|---:|---:|
-| Closed, 1 thread | 1.87 ns | 20.7 ns | 158 ns |
-| Open, rejecting, 1 thread | 14.9 ns | 35.5 ns | 85.7 ns |
-| Closed, 8 threads | 0.40 ns | 55.4 ns | 438 ns |
-| Rate mode, 1 thread | 25.5 ns | 121 ns | 161 ns |
-| Rate mode, 8 threads | 90.5 ns | 254 ns | 444 ns |
+| Closed, 1 thread | 1.86 ns | 20.7 ns | 157 ns |
+| Open, rejecting, 1 thread | 19.0 ns | 35.5 ns | 85.8 ns |
+| Closed, 8 threads | 0.26 ns | 52.0 ns | 438 ns |
+| Rate mode, 1 thread | 25.1 ns | 121 ns | 161 ns |
+| Rate mode, 8 threads | 87.7 ns | 254 ns | 444 ns |
 
 Apple M1 Pro, medians of 15 runs. The same design ported to Rust takes 1.67 ns on the closed path, so the gap is the design and not the language.
 
-With 8 threads sharing one breaker through 20 short outages, breaker serves 13.9 M calls a second, failsafe 1.8 M and gobreaker 0.9 M.
+With 8 threads sharing one breaker through 20 short outages, breaker serves 14.2 M calls a second, failsafe 1.8 M and gobreaker 1.0 M.
 <!-- bench:readme:end -->
 
 Method, all workloads and caveats are in [bench/README.md](bench/README.md).
 
 ## Not here yet
 
-A cooldown that grows after each failed probe, counters for rejected calls and opens, and a watcher that can use services.
+A watcher that can use services such as logging. Blood keeps stored code free of them, so use `on_change` for that.
 
 ## Develop
 
