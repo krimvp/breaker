@@ -104,3 +104,47 @@ test "README: react to a change of state" {
         assert seen.load(std.sync.Ordering.Acquire) == 1
     }
 }
+
+test "README: open on a failure rate over a window of calls" {
+    let b = breaker.Breaker.new(window_calls: 100, failure_rate: 50)?
+    for i in 0..20u64 {
+        let permit = b.acquire_at(0)?
+        if i % 2 == 0 {
+            b.record_success_at(move permit, 0)
+        } else {
+            b.record_failure_at(move permit, 0)
+        }
+    }
+    assert b.state() == breaker.State.Open
+}
+
+test "README: judge slow calls by a rate of their own" {
+    let b = breaker.Breaker.new(window_calls: 100, slow_call_ns: 2_000_000_000, slow_call_rate: 80)?
+    for i in 0..20u64 {
+        let permit = b.acquire_at(0)?
+        // Four calls in five take 2 seconds.
+        let took: u64 = if i % 5 == 0 { 1_000 } else { 2_000_000_000 }
+        b.record_success_at(move permit, took)
+    }
+    assert b.state() == breaker.State.Open
+}
+
+priv struct Opens { count: std.sync.Atomic<u64> }
+
+impl breaker.Watcher for Opens {
+    fn changed(o: Opens, change: breaker.Change) {
+        if change.to == breaker.State.Open {
+            let _ = o.count.fetch_add(1, std.sync.Ordering.AcqRel)
+        }
+    }
+}
+
+test "README: store a watcher with the breaker" {
+    provide { std.sys.Clock.Test } {
+        let w = breaker.Breaker.new(failure_threshold: 1)?.watch(Opens { count: std.sync.Atomic.new<u64>(0) })
+        let reply = try w.call() { fetch(500) }
+        assert reply == .Ok(.Err(HttpError { status: 500 }))
+        assert w.watcher.count.load(std.sync.Ordering.Acquire) == 1
+        assert w.breaker.state() == breaker.State.Open
+    }
+}

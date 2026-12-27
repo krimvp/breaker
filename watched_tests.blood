@@ -1,0 +1,272 @@
+/// Tests for `Watched`: a breaker with a `Watcher` stored beside it that is told about each
+/// change of state.
+namespace breaker
+
+/// The watcher of these tests, and what it keeps count of.
+priv struct Trail {
+    opened: std.sync.Atomic<u64>,
+    probing: std.sync.Atomic<u64>,
+    closed: std.sync.Atomic<u64>,
+    /// Changes that left the open state.
+    left_open: std.sync.Atomic<u64>,
+    /// `1 + ` the code of the last `to`, or `0` before the first change.
+    last: std.sync.Atomic<u64>,
+    /// Changes whose `from` wasn't the `to` of the change before.
+    breaks: std.sync.Atomic<u64>,
+}
+
+priv fn new_trail() -> Trail {
+    Trail {
+        opened: std.sync.Atomic.new<u64>(0),
+        probing: std.sync.Atomic.new<u64>(0),
+        closed: std.sync.Atomic.new<u64>(0),
+        left_open: std.sync.Atomic.new<u64>(0),
+        last: std.sync.Atomic.new<u64>(0),
+        breaks: std.sync.Atomic.new<u64>(0),
+    }
+}
+
+priv fn state_code(s: State) -> u64 {
+    match s {
+        State.Closed => 1,
+        State.Open => 2,
+        State.HalfOpen => 3,
+    }
+}
+
+impl Watcher for Trail {
+    fn changed(t: Trail, change: Change) {
+        follow(t, change)
+    }
+}
+
+priv fn follow(t: Trail, change: Change) {
+    let before = t.last.load(std.sync.Ordering.Acquire)
+    let expected = if before == 0 { state_code(State.Closed) } else { before }
+    if state_code(change.from) != expected || change.from == change.to {
+        let _ = t.breaks.fetch_add(1, std.sync.Ordering.AcqRel)
+    }
+    t.last.store(state_code(change.to), std.sync.Ordering.Release)
+    if change.from == State.Open {
+        let _ = t.left_open.fetch_add(1, std.sync.Ordering.AcqRel)
+    }
+    match change.to {
+        State.Open => { let _ = t.opened.fetch_add(1, std.sync.Ordering.AcqRel) },
+        State.HalfOpen => { let _ = t.probing.fetch_add(1, std.sync.Ordering.AcqRel) },
+        State.Closed => { let _ = t.closed.fetch_add(1, std.sync.Ordering.AcqRel) },
+    }
+}
+
+/// `opened`, `probing` and `closed` of `t` as one number, two digits each.
+priv fn seen(t: Trail) -> u64 {
+    t.opened.load(std.sync.Ordering.Acquire) * 10_000
+        + t.probing.load(std.sync.Ordering.Acquire) * 100
+        + t.closed.load(std.sync.Ordering.Acquire)
+}
+
+priv fn watched_rejection_at(w: Watched<Trail>, now_ns: u64) -> Option<Rejected> {
+    try {
+        let p = w.acquire_at(now_ns)?
+        w.cancel(move p)
+        Option.None
+    } catch {
+        Rejected { state, retry_after_ns } => .Some(Rejected { state, retry_after_ns })
+    }
+}
+
+test "the stored watcher is told once about each change" {
+    let w = Breaker.new(failure_threshold: 1, cooldown_ns: 10)?.watch(new_trail())
+    let ok = w.acquire_at(0)?
+    w.record_success_at(move ok, 0)
+    assert seen(w.watcher) == 0
+
+    let bad = w.acquire_at(0)?
+    w.record_failure_at(move bad, 0)
+    assert seen(w.watcher) == 1_00_00
+    assert w.breaker.state() == State.Open
+
+    // A rejection that changes nothing runs nothing.
+    assert watched_rejection_at(w, 5) == .Some(Rejected { state: State.Open, retry_after_ns: 5 })
+    assert seen(w.watcher) == 1_00_00
+
+    let probe = w.acquire_at(10)?
+    assert seen(w.watcher) == 1_01_00
+    w.record_success_at(move probe, 11)
+    assert seen(w.watcher) == 1_01_01
+
+    w.trip_at(20)
+    assert seen(w.watcher) == 2_01_01
+    w.reset()
+    assert seen(w.watcher) == 2_01_02
+    w.reset()
+    assert seen(w.watcher) == 2_01_02
+    check_portable_shareable(w)
+    assert w.watcher.breaks.load(std.sync.Ordering.Acquire) == 0
+    assert w.watcher.left_open.load(std.sync.Ordering.Acquire) == 2
+}
+
+test "a rejected call that changed the state still tells the watcher" {
+    let w = Breaker.new(failure_threshold: 1, cooldown_ns: 100, probe_timeout_ns: 5)?.watch(new_trail())
+    w.trip_at(0)
+    let stuck = w.acquire_at(100)?
+    assert seen(w.watcher) == 1_01_00
+    assert watched_rejection_at(w, 104) == .Some(Rejected { state: State.HalfOpen, retry_after_ns: 0 })
+    assert seen(w.watcher) == 1_01_00
+    // The probe timed out: this call is rejected, and it is the one that reopened the breaker.
+    assert watched_rejection_at(w, 105) == .Some(Rejected { state: State.Open, retry_after_ns: 100 })
+    assert seen(w.watcher) == 2_01_00
+    w.cancel(move stuck)
+    assert seen(w.watcher) == 2_01_00
+    assert w.watcher.breaks.load(std.sync.Ordering.Acquire) == 0
+}
+
+test "a cancelled probe and a failed probe tell the watcher only about a change" {
+    let w = Breaker.new(failure_threshold: 1, cooldown_ns: 10)?.watch(new_trail())
+    w.trip_at(0)
+    let probe = w.acquire_at(10)?
+    w.cancel(move probe)
+    assert seen(w.watcher) == 1_01_00
+    let again = w.acquire_at(11)?
+    w.record_failure_at(move again, 12)
+    assert seen(w.watcher) == 2_01_00
+    assert w.watcher.breaks.load(std.sync.Ordering.Acquire) == 0
+}
+
+test "a change made on the breaker itself reaches the watcher on the next watched call" {
+    let w = Breaker.new(cooldown_ns: 50)?.watch(new_trail())
+    w.breaker.trip_at(0)
+    assert seen(w.watcher) == 0
+    assert watched_rejection_at(w, 1) == .Some(Rejected { state: State.Open, retry_after_ns: 49 })
+    assert seen(w.watcher) == 1_00_00
+    // Two changes on the breaker itself that end where they began are no change.
+    w.breaker.reset()
+    w.breaker.trip_at(2)
+    assert watched_rejection_at(w, 3).is_some()
+    assert seen(w.watcher) == 1_00_00
+}
+
+test "Watched.call and call_if tell the watcher through the Clock entry points" {
+    provide { std.sys.Clock.Test } {
+        let w = Breaker.new(failure_threshold: 2, cooldown_ns: 100)?.watch(new_trail())
+        let first: Result<u64, Boom> = w.call() { .Ok(7) }?
+        assert first == .Ok(7)
+        let second: Result<u64, Boom> = w.call() { .Err(Boom { code: 503 }) }?
+        assert second == .Err(Boom { code: 503 })
+        // An error that doesn't trip is handed back without counting.
+        let skipped: Result<u64, Boom> = w.call_if(
+            { => .Err(Boom { code: 404 }) },
+            { e => e.code >= 500 },
+        )?
+        assert skipped == .Err(Boom { code: 404 })
+        assert w.breaker.failures() == 1
+        assert seen(w.watcher) == 0
+        let third: Result<u64, Boom> = w.call_if(
+            { => .Err(Boom { code: 500 }) },
+            { e => e.code >= 500 },
+        )?
+        assert third.is_err()
+        assert seen(w.watcher) == 1_00_00
+
+        let runs: u64 = 0
+        let wait = try {
+            let _: Result<u64, Boom> = w.call() { runs += 1; .Ok(1) }?
+            0u64
+        } catch {
+            Rejected { retry_after_ns, .. } => retry_after_ns
+        }
+        assert wait == 100
+        assert runs == 0
+
+        std.sys.Clock.Test.advance(std.time.nanos(100))
+        let healed: Result<u64, Boom> = w.call() { runs += 1; .Ok(9) }?
+        assert healed == .Ok(9)
+        assert runs == 1
+        assert seen(w.watcher) == 1_01_01
+
+        w.trip()
+        assert seen(w.watcher) == 2_01_01
+        std.sys.Clock.Test.advance(std.time.nanos(100))
+        let p = w.acquire()?
+        w.record_failure(move p)
+        assert seen(w.watcher) == 3_02_01
+        std.sys.Clock.Test.advance(std.time.nanos(100))
+        let q = w.acquire()?
+        w.record_success(move q)
+        assert seen(w.watcher) == 3_03_02
+        assert w.watcher.breaks.load(std.sync.Ordering.Acquire) == 0
+    }
+}
+
+priv struct Counter {
+    changes: std.sync.Atomic<u64>,
+}
+
+impl Watcher for Counter {
+    fn changed(c: Counter, _change: Change) {
+        let _ = c.changes.fetch_add(1, std.sync.Ordering.AcqRel)
+    }
+}
+
+@budget(max_heap_allocs: 0)
+priv fn watched_zero_alloc(rounds: u64) -> u64 fails { ConfigError, Rejected } {
+    let changes: u64 = 0
+    for i in 0..rounds {
+        let w = Breaker.new(failure_threshold: 1, cooldown_ns: 10)?.watch(Counter { changes: std.sync.Atomic.new<u64>(0) })
+        let bad = w.acquire_at(i)?
+        w.record_failure_at(move bad, i)
+        let probe = w.acquire_at(i + 10)?
+        w.record_success_at(move probe, i + 11)
+        changes += w.watcher.changes.load(std.sync.Ordering.Acquire)
+    }
+    changes
+}
+
+test "a watched breaker allocates nothing" {
+    assert watched_zero_alloc(5_000)? == 15_000
+}
+
+priv fn watched_hammer(w: Watched<Trail>, clock: std.sync.Atomic<u64>, id: u64, rounds: u64) -> u64 {
+    let ran: u64 = 0
+    for i in 0..rounds {
+        let now = clock.fetch_add(37, std.sync.Ordering.AcqRel)
+        ran += try {
+            let p = w.acquire_at(now)?
+            if (i + id) % 2 == 0 {
+                w.record_failure_at(move p, now)
+            } else {
+                w.record_success_at(move p, now)
+            }
+            1u64
+        } catch {
+            Rejected { .. } => 0u64
+        }
+    }
+    ran
+}
+
+test "concurrent callers on a watched breaker hand the watcher a consistent trail" {
+    let b = Breaker.new(failure_threshold: 3, cooldown_ns: 2_000, probes: 2, success_threshold: 2, probe_timeout_ns: 500)?
+    let w = b.watch(new_trail())
+    let clock = std.sync.Atomic.new<u64>(0)
+    let rounds: u64 = 30_000
+    let ran: u64 = provide { std.tasks.PoolTasks } {
+        scope {
+            let f1 = fork { watched_hammer(w, clock, 0, rounds) }
+            let f2 = fork { watched_hammer(w, clock, 1, rounds) }
+            let f3 = fork { watched_hammer(w, clock, 2, rounds) }
+            let f4 = fork { watched_hammer(w, clock, 3, rounds) }
+            std.tasks.Task.join_ok(move f1) + std.tasks.Task.join_ok(move f2)
+                + std.tasks.Task.join_ok(move f3) + std.tasks.Task.join_ok(move f4)
+        }
+    }
+    assert ran > 0 && ran < rounds * 4
+    // Every call told the watcher about the change it found, so none is still waiting.
+    assert w.breaker.take_change() == .None
+    let opened = w.watcher.opened.load(std.sync.Ordering.Acquire)
+    let left_open = w.watcher.left_open.load(std.sync.Ordering.Acquire)
+    assert opened > 10
+    // The changes form one chain, so the breaker was left open as often as it opened, less
+    // the once it is still open.
+    let still_open: u64 = if w.breaker.state() == State.Open { 1 } else { 0 }
+    assert opened == left_open + still_open
+}

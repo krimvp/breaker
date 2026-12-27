@@ -78,15 +78,18 @@ strong { color: #fff; font-weight: inherit; }
 .tabs > input:nth-of-type(1):checked ~ .tabbar label:nth-of-type(1),
 .tabs > input:nth-of-type(2):checked ~ .tabbar label:nth-of-type(2),
 .tabs > input:nth-of-type(3):checked ~ .tabbar label:nth-of-type(3),
-.tabs > input:nth-of-type(4):checked ~ .tabbar label:nth-of-type(4) { color: var(--head); border-bottom: 2px solid var(--red); padding-bottom: calc(0.45em - 1px); }
+.tabs > input:nth-of-type(4):checked ~ .tabbar label:nth-of-type(4),
+.tabs > input:nth-of-type(5):checked ~ .tabbar label:nth-of-type(5) { color: var(--head); border-bottom: 2px solid var(--red); padding-bottom: calc(0.45em - 1px); }
 .tabs > input:nth-of-type(1):focus-visible ~ .tabbar label:nth-of-type(1),
 .tabs > input:nth-of-type(2):focus-visible ~ .tabbar label:nth-of-type(2),
 .tabs > input:nth-of-type(3):focus-visible ~ .tabbar label:nth-of-type(3),
-.tabs > input:nth-of-type(4):focus-visible ~ .tabbar label:nth-of-type(4) { outline: 1px solid var(--red-hi); outline-offset: 3px; }
+.tabs > input:nth-of-type(4):focus-visible ~ .tabbar label:nth-of-type(4),
+.tabs > input:nth-of-type(5):focus-visible ~ .tabbar label:nth-of-type(5) { outline: 1px solid var(--red-hi); outline-offset: 3px; }
 .tabs > input:nth-of-type(1):checked ~ .panel:nth-of-type(1),
 .tabs > input:nth-of-type(2):checked ~ .panel:nth-of-type(2),
 .tabs > input:nth-of-type(3):checked ~ .panel:nth-of-type(3),
-.tabs > input:nth-of-type(4):checked ~ .panel:nth-of-type(4) { display: block; }
+.tabs > input:nth-of-type(4):checked ~ .panel:nth-of-type(4),
+.tabs > input:nth-of-type(5):checked ~ .panel:nth-of-type(5) { display: block; }
 
 /* Code */
 pre { margin: 0; overflow-x: auto; color: #ddd; font: 400 clamp(12px, 3.3vw, 13.5px)/1.7 var(--text); scrollbar-width: thin; tab-size: 4; }

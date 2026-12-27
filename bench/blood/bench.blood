@@ -118,8 +118,51 @@ priv fn new_rate_breaker() -> breaker.Breaker {
 }
 
 /// Rate mode with one call in ten failing, which never reaches the rate that opens it.
-priv fn bench_rate() needs { std.sys.Clock, std.sys.Stdio } fails { std.sys.IoError } {
-    let cb = new_rate_breaker()
+/// A breaker that judges a window of calls: it opens when half of the last 100 failed.
+priv fn new_calls_breaker() -> breaker.Breaker {
+    let made = try breaker.Breaker.new(cooldown_ns: COOLDOWN_NS, window_calls: 100, failure_rate: 50, min_calls: 20)
+    match move made {
+        .Ok(cb) => cb,
+        .Err(_) => new_calls_breaker(),
+    }
+}
+
+/// Counts the changes of state it is told about.
+priv struct Counter {
+    changes: std.sync.Atomic<u64>,
+}
+
+impl breaker.Watcher for Counter {
+    fn changed(c: Counter, _change: breaker.Change) {
+        let _ = c.changes.fetch_add(1, std.sync.Ordering.AcqRel)
+    }
+}
+
+/// The closed workload through a watched breaker.
+priv fn bench_watched() needs { std.sys.Clock, std.sys.Stdio } fails { std.sys.IoError } {
+    let w = new_breaker(COOLDOWN_NS).watch(Counter { changes: std.sync.Atomic.new<u64>(0) })
+    let samples: Vec<u64> = []
+    for round in 0..SAMPLES + 1 {
+        let start = std.perf.now_ns()
+        let acc: u64 = 0
+        for i in 0..CALLS {
+            let r: Result<u64, Down> = try {
+                w.call() { .Ok(i) }?
+            } catch {
+                breaker.Rejected { .. } => .Err(Down {})
+            }
+            acc = acc.wrapping_add((if r is .Ok(v) { v } else { 0 }).black_box())
+        }
+        let _ = acc.black_box()
+        if round > 0 {
+            samples.push(std.perf.now_ns() - start)
+        }
+    }
+    report("breaker", "watched", 1, mut samples, CALLS)?
+}
+
+priv fn bench_rate(workload: str, by_calls: bool) needs { std.sys.Clock, std.sys.Stdio } fails { std.sys.IoError } {
+    let cb = if by_calls { new_calls_breaker() } else { new_rate_breaker() }
     let _ = run_breaker(cb, CALLS / 10, true)
     let samples: Vec<u64> = []
     for _ in 0..SAMPLES {
@@ -127,11 +170,11 @@ priv fn bench_rate() needs { std.sys.Clock, std.sys.Stdio } fails { std.sys.IoEr
         let _ = run_breaker(cb, CALLS, true).black_box()
         samples.push(std.perf.now_ns() - start)
     }
-    report("breaker", "rate", 1, mut samples, CALLS)?
+    report("breaker", workload, 1, mut samples, CALLS)?
 }
 
-priv fn bench_rate_shared() needs { std.sys.Clock, std.sys.Stdio, std.tasks.Tasks } fails { std.sys.IoError } {
-    let cb = new_rate_breaker()
+priv fn bench_rate_shared(workload: str, by_calls: bool) needs { std.sys.Clock, std.sys.Stdio, std.tasks.Tasks } fails { std.sys.IoError } {
+    let cb = if by_calls { new_calls_breaker() } else { new_rate_breaker() }
     let samples: Vec<u64> = []
     for _ in 0..SAMPLES {
         let start = std.perf.now_ns()
@@ -140,7 +183,7 @@ priv fn bench_rate_shared() needs { std.sys.Clock, std.sys.Stdio, std.tasks.Task
         }
         samples.push(std.perf.now_ns() - start)
     }
-    report("breaker", "rate", THREADS, mut samples, CALLS_PER_THREAD * THREADS)?
+    report("breaker", workload, THREADS, mut samples, CALLS_PER_THREAD * THREADS)?
 }
 
 priv fn bench_breaker(workload: str, flaky: bool, open: bool) needs { std.sys.Clock, std.sys.Stdio } fails { std.sys.IoError } {
@@ -283,8 +326,11 @@ pub fn main() fails { std.sys.IoError } {
         bench_breaker("open", false, true)?
         bench_breaker_shared("closed", false)?
         bench_breaker_shared("flaky", true)?
-        bench_rate()?
-        bench_rate_shared()?
+        bench_rate("rate", false)?
+        bench_rate_shared("rate", false)?
+        bench_rate("calls", true)?
+        bench_rate_shared("calls", true)?
+        bench_watched()?
         bench_locked("closed", false, false)?
         bench_locked("flaky", true, false)?
         bench_locked("open", false, true)?

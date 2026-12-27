@@ -552,7 +552,7 @@ test "trip, reset and a whole cycle keep the breaker's modes" {
 test "a window near full still counts each call, and halves when it is full" {
     let b = Breaker.new(window_ns: 1_000, failure_rate: 100, min_calls: MAX_MIN_CALLS)?
     let stamp = window_stamp(0, 0)
-    b.window.store(window_word(stamp, 10, WINDOW_COUNT_MASK - 1), std.sync.Ordering.Release)
+    b.windows[0].store(window_word(stamp, 10, WINDOW_COUNT_MASK - 1), std.sync.Ordering.Release)
     pass_calls(b, 1, 5)
     assert b.window_at(5) == Window { failures: 10, calls: WINDOW_COUNT_MASK }
     fail_calls(b, 1, 5)

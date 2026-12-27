@@ -21,6 +21,9 @@ WORKLOADS = [
     ("flaky", "8", "1 in 10 fails", "8 threads"),
     ("rate", "1", "rate mode", "1 thread"),
     ("rate", "8", "rate mode", "8 threads"),
+    ("calls", "1", "window of calls", "1 thread"),
+    ("calls", "8", "window of calls", "8 threads"),
+    ("watched", "1", "closed, watched", "1 thread"),
 ]
 RIVALS = [
     ("failsafe", "failsafe", "failsafe 1.3 (Rust)"),

@@ -1,10 +1,10 @@
 /// `breaker`: a lock-free, zero-allocation circuit breaker with closed, open and half-open
 /// states, linear permits, explicit timestamps and `std.sys.Clock` conveniences. It opens on
-/// failures in a row or on a failure rate over a sliding window, and can count slow calls
-/// and probes that hang.
+/// failures in a row or on a failure rate over a sliding window of time or of calls, can count
+/// slow calls and probes that hang, and tells a stored watcher about each change of state.
 Package {
     name: "breaker"
-    version: "0.2.0"
+    version: "0.3.0"
     caps: []
     test_caps: [.Clock, .Scheduler]
 }
