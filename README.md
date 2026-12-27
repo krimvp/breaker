@@ -106,3 +106,7 @@ blood test
 ```sh
 blood check && blood lint
 ```
+
+## License
+
+[MIT](LICENSE). The fonts in `docs/fonts` are under the SIL Open Font License.
